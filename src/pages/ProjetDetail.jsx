@@ -23,6 +23,9 @@ import { SaisieMontantTva } from '../components/SaisieMontantTva'
 import { SelecteurFournisseur } from '../components/SelecteurFournisseur'
 import { aDeLaMiseEnForme, mettreEnPage, dessiner, hauteurLigne, PALETTE_COULEURS } from '../lib/pdfRichText'
 import { markupVersHtml, domVersMarkup, interceptionEntree, interceptionCollage } from '../lib/richTextEditeur'
+import { estSigne, photoDevis, totalVenteNet, comparerAuDevisSigne, detailAvenant } from '../lib/avenants'
+import { genererAvenantPDF } from '../lib/pdfAvenant'
+import { SuiviAvenants } from '../components/SuiviAvenants'
 
 const TABS = [
   { id: 'infos', label: 'Infos' },
@@ -59,6 +62,10 @@ const ACCENT_MARGE = '#6b5b7a'
 // fonction filtre ces entrées fantômes pour ne garder que les vrais
 // documents affichés dans "Documents du projet".
 const estUnDocumentReel = d => !!d.name && !d.name.startsWith('.') && d.name !== 'officiels'
+
+// Nom de fichier unique pour le storage : horodatage + nom nettoyé (mêmes
+// règles que les autres uploads de ce fichier).
+const nomFichierHorodate = nom => Date.now() + '_' + String(nom).replace(/[^a-zA-Z0-9._-]/g, '_')
 // Taux de TVA sélectionnables sur un projet (devis + facture client — les
 // commandes fournisseurs ont leur propre régime, voir "regime_tva" et
 // generateCmdPDF, car un même projet peut mêler fournisseurs classiques et
@@ -189,6 +196,11 @@ export default function ProjetDetail() {
   // bon interlocuteur peut changer d'un projet à l'autre et doit pouvoir
   // être corrigé après coup, pas seulement à la création.
   const [contactsEditClient, setContactsEditClient] = useState([])
+  // Versions signées du devis (n°0 = devis signé, puis un enregistrement
+  // par avenant validé) — voir lib/avenants.js et
+  // sql/projet_avenants_migration.sql. Vide tant que le devis n'est pas
+  // signé, ou si la migration n'est pas encore passée (suivi inactif).
+  const [avenants, setAvenants] = useState([])
   const [commandes, setCommandes] = useState([])
   const [facturesFrs, setFacturesFrs] = useState([])
   const [facturesCli, setFacturesCli] = useState([])
@@ -1693,7 +1705,93 @@ export default function ProjetDetail() {
       supabase.storage.from('documents').list('projets/' + id + '/officiels', { sortBy: { column: 'created_at', order: 'desc' } }),
     ])
     setDocuments({ projet: (docsProjet || []).filter(estUnDocumentReel), officiels: docsOfficiels || [] })
+    await chargerAvenants()
     setLoading(false)
+  }
+
+  // ── Avenants (voir lib/avenants.js) ─────────────────────────────
+  // Table absente (migration pas encore passée) : on reste sur une liste
+  // vide, le suivi est simplement inactif — rien ne bloque.
+  async function chargerAvenants() {
+    const { data, error } = await supabase.from('projet_avenants').select('*').eq('projet_id', id).is('deleted_at', null).order('numero')
+    setAvenants(error ? [] : (data || []))
+  }
+
+  // Message d'erreur si `montantSupplementaire` ferait dépasser le montant
+  // signé en vigueur (tolérance d'un centime), null sinon. Inactif tant que
+  // le devis n'est pas signé ou sans photo signée (voir montantFacturable).
+  function depassementMontantSigne(montantSupplementaire) {
+    if (!comparaisonAvenant) return null
+    const totalApres = Math.round((totalFcli + montantSupplementaire) * 100) / 100
+    if (totalApres - comparaisonAvenant.montantSigne <= 0.01) return null
+    const depasse = fmt(totalApres - comparaisonAvenant.montantSigne)
+    return avenantEnAttente
+      ? 'Cette facture dépasse de ' + depasse + ' le montant signé (' + fmt(comparaisonAvenant.montantSigne) + '). L\'avenant de ' + fmt(comparaisonAvenant.ecart) + ' n\'est pas encore validé : valide-le d\'abord dans l\'onglet Lignes pour pouvoir le facturer.'
+      : 'Cette facture dépasse de ' + depasse + ' le montant signé (' + fmt(comparaisonAvenant.montantSigne) + '). Pour facturer davantage, il faut d\'abord un avenant validé (onglet Lignes).'
+  }
+
+  // Validation d'un avenant (voir SuiviAvenants.jsx) : archive le document
+  // signé dans les documents officiels, enregistre la nouvelle photo du
+  // devis comme référence et met à jour le montant signé du projet.
+  // Renvoie un message d'erreur, ou null si tout s'est bien passé.
+  async function validerAvenant({ fichier, description }) {
+    if (!comparaisonAvenant?.enAttente) return 'Aucune modification à valider.'
+    const numero = (referenceSignee?.numero ?? 0) + 1
+    const chemin = 'projets/' + id + '/officiels/' + nomFichierHorodate('avenant-' + numero + '_' + fichier.name)
+    const { error: errUpload } = await supabase.storage.from('documents').upload(chemin, fichier)
+    if (errUpload) return 'Erreur upload : ' + errUpload.message
+    const { data, error } = await supabase.from('projet_avenants').insert([{
+      projet_id: id, numero,
+      montant_ht: comparaisonAvenant.nouveauMontant,
+      ecart_ht: comparaisonAvenant.ecart,
+      lignes: comparaisonAvenant.photo.lignes,
+      remise: comparaisonAvenant.photo.remise,
+      detail: detailAvenant(comparaisonAvenant),
+      description: description || null,
+      fichier_path: chemin,
+    }]).select().single()
+    if (error) return 'Erreur : ' + error.message
+    const { error: errProjet } = await supabase.from('projets').update({ montant_signe_ht: comparaisonAvenant.nouveauMontant }).eq('id', id)
+    if (errProjet) console.error('Avenant validé, mais montant signé du projet non mis à jour', errProjet.message)
+    setAvenants(prev => [...prev, data])
+    setProjet(prev => ({ ...prev, montant_signe_ht: comparaisonAvenant.nouveauMontant }))
+    rafraichirDocsOfficiels()
+    return null
+  }
+
+  // PDF de l'avenant en attente (calculé à l'instant), ou d'un avenant déjà
+  // validé (relu depuis son `detail`).
+  function ouvrirApercuAvenant(lang = 'fr', avenantValide = null) {
+    const payload = avenantValide
+      ? { ...avenantValide.detail, numero: avenantValide.numero, date: avenantValide.valide_le, description: avenantValide.description }
+      : { ...detailAvenant(comparaisonAvenant), numero: (referenceSignee?.numero ?? 0) + 1, date: new Date() }
+    setPdfPreview({ tipo: 'avenant', titre: 'Avenant n°' + payload.numero + ' — ' + (projet?.nom || ''), filenameBase: nomFichierSlug(projet.nom) + '_' + dateExportPdf(), payload, lang })
+  }
+
+  async function rafraichirDocsOfficiels() {
+    const { data } = await supabase.storage.from('documents').list('projets/' + id + '/officiels', { sortBy: { column: 'created_at', order: 'desc' } })
+    setDocuments(prev => ({ ...prev, officiels: data || [] }))
+  }
+
+  // Photo du devis au passage en « Devis signé » (n°0) : c'est elle qui fait
+  // foi ensuite, toute modification des lignes devient un avenant à
+  // valider. Une nouvelle signature (projet revenu en arrière puis signé à
+  // nouveau) remplace l'historique précédent, envoyé à la corbeille plutôt
+  // que supprimé. Un échec ici ne bloque pas le changement de statut : le
+  // suivi des avenants est simplement inactif pour ce projet.
+  async function enregistrerDevisSigne(fichierPath) {
+    const photo = photoDevis(lignes, projet)
+    const montant = totalVenteNet(photo.lignes, photo.remise)
+    const { error: errAnciens } = await supabase.from('projet_avenants').update({ deleted_at: new Date().toISOString() }).eq('projet_id', id).is('deleted_at', null)
+    if (errAnciens) { console.error('Avenants : photo du devis signé non enregistrée', errAnciens.message); return }
+    const { data, error } = await supabase.from('projet_avenants').insert([{
+      projet_id: id, numero: 0, montant_ht: montant, ecart_ht: 0,
+      lignes: photo.lignes, remise: photo.remise, description: 'Devis signé', fichier_path: fichierPath || null,
+    }]).select().single()
+    if (error) { console.error('Avenants : photo du devis signé non enregistrée', error.message); return }
+    await supabase.from('projets').update({ montant_signe_ht: montant }).eq('id', id)
+    setAvenants([data])
+    setProjet(prev => ({ ...prev, montant_signe_ht: montant }))
   }
 
   async function fetchCmdDocs(cmdId) {
@@ -2281,6 +2379,7 @@ export default function ProjetDetail() {
     if (!pdfPreview || pdfPreview.tipo === 'fichier') return null
     if (pdfPreview.tipo === 'devis') return generateDevisPDF(pdfPreview.lang)
     if (pdfPreview.tipo === 'commande') return generateCmdPDF(pdfPreview.payload, pdfPreview.lang)
+    if (pdfPreview.tipo === 'avenant') return genererAvenantPDF({ projet, avenant: pdfPreview.payload, contact: contactPourProjet(projet, profilsParEmail), lang: pdfPreview.lang })
     return generateFactureCliPDF(pdfPreview.payload, pdfPreview.lang)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdfPreview])
@@ -2288,7 +2387,9 @@ export default function ProjetDetail() {
     if (!pdfPreview) return
     if (pdfPreview.tipo === 'fichier') { window.open(pdfPreview.url, '_blank', 'noopener,noreferrer'); return }
     if (!previewDoc) return
-    const suffixe = pdfPreview.tipo === 'devis' ? L[pdfPreview.lang].devisSuffix : (pdfPreview.lang === 'en' ? '_EN.pdf' : '.pdf')
+    const suffixe = pdfPreview.tipo === 'devis' ? L[pdfPreview.lang].devisSuffix
+      : pdfPreview.tipo === 'avenant' ? L[pdfPreview.lang].avenant.suffix(pdfPreview.payload.numero)
+        : (pdfPreview.lang === 'en' ? '_EN.pdf' : '.pdf')
     previewDoc.save(pdfPreview.filenameBase + suffixe)
   }
 
@@ -2403,8 +2504,12 @@ export default function ProjetDetail() {
     if (projet?.statut !== 'En cours') return
     const cmdNonValidees = commandes.filter(c => c.statut !== 'Validée' && c.statut !== 'Annulée')
     if (cmdNonValidees.length > 0) return
+    // Pas de passage automatique tant qu'un avenant attend sa validation —
+    // et le reste à facturer se mesure sur le montant signé en vigueur
+    // (voir montantFacturable et lib/avenants.js).
+    if (avenantEnAttente) return
     const totalFcliEnvoyeesNouveau = facturesCliActuelles.filter(f => f.statut !== 'À envoyer').reduce((s, f) => s + (f.montant_ht || 0), 0)
-    const resteAFacturer = Math.round((totalVenteGlobal - totalFcliEnvoyeesNouveau) * 100) / 100
+    const resteAFacturer = Math.round((montantFacturable - totalFcliEnvoyeesNouveau) * 100) / 100
     if (resteAFacturer > 0.01) return
     const { error } = await supabase.from('projets').update({ statut: 'Finalisation' }).eq('id', id)
     if (error) return
@@ -2658,12 +2763,19 @@ export default function ProjetDetail() {
     // sauté reste un trou dans la séquence. D'où le garde-fou ci-dessous.
     if (savingFactureCli) return
     setError('')
-    setSavingFactureCli(true)
     // Un avoir suit sa propre série de numérotation (AV-AAAA-NNN, voir
     // next_avoir_numero() dans sql/avoir_facture_cli_migration.sql),
     // distincte de celle des factures — même rigueur légale de suite
     // séquentielle sans trou, mais deux séries qui ne se mélangent pas.
     const estAvoir = formFcli.type_facture === 'avoir'
+    // Devis signé : on ne facture pas au-delà du montant signé en vigueur
+    // (devis + avenants validés). Contrôlé AVANT de demander un numéro, pour
+    // ne pas laisser de trou dans la numérotation légale.
+    if (!estAvoir) {
+      const message = depassementMontantSigne(Math.abs(parseFloat(formFcli.montant_ht) || 0))
+      if (message) { setError(message); return }
+    }
+    setSavingFactureCli(true)
     const { data: numeroGenere, error: errNumero } = await supabase.rpc(estAvoir ? 'next_avoir_numero' : 'next_facture_numero')
     if (errNumero) { setError('Impossible de générer le numéro : ' + errNumero.message); setSavingFactureCli(false); return }
     // Le champ "Montant de l'avoir" se saisit en positif (plus naturel) —
@@ -2756,6 +2868,13 @@ export default function ProjetDetail() {
     if (!changes) return
     const payload = { ...changes }
     if (changes.montant_ht !== undefined) payload.montant_ht = parseFloat(changes.montant_ht) || 0
+    // Même plafond qu'à la création (voir depassementMontantSigne) : une
+    // facture dont on augmente le montant ne doit pas faire dépasser le
+    // montant signé. Un avoir (montant négatif) n'est jamais concerné.
+    if (changes.montant_ht !== undefined && facture.type_facture !== 'avoir' && payload.montant_ht > (facture.montant_ht || 0)) {
+      const message = depassementMontantSigne(payload.montant_ht - (facture.montant_ht || 0))
+      if (message) { alert(message); return }
+    }
     // Vider une des deux dates (ex: échéance) envoie '' sinon — refusé par
     // Postgres ("invalid input syntax for type date"), voir saveCmd.
     if (changes.date_facture !== undefined) payload.date_facture = changes.date_facture || null
@@ -2927,7 +3046,19 @@ export default function ProjetDetail() {
   // Une commande "Annulée" ne consomme pas le budget achat.
   const totalCommandesActives = commandes.filter(c => c.statut !== 'Annulée').reduce((s, c) => s + (c.montant_ht || 0), 0)
   const resteAchatDisponible = totalAchatGlobal - totalCommandesActives
-  const resteAFacturer = totalVenteGlobal - totalFcli
+  // ── Avenants (voir lib/avenants.js, SuiviAvenants.jsx) ────────────
+  // Une fois le devis signé, c'est le montant signé en vigueur (devis +
+  // avenants validés) qui sert de base à la facturation, au reste à
+  // facturer et au passage en Finalisation — pas les lignes actuelles, qui
+  // peuvent contenir un avenant pas encore validé (choix de Louis : bloquer
+  // au montant signé plutôt que simplement signaler). Sans photo signée
+  // (devis pas encore signé, ou migration pas encore passée), on garde le
+  // comportement d'avant : le total des lignes.
+  const referenceSignee = estSigne(projet.statut) && avenants.length > 0 ? avenants[avenants.length - 1] : null
+  const comparaisonAvenant = referenceSignee ? comparerAuDevisSigne(lignes, projet, referenceSignee) : null
+  const avenantEnAttente = !!comparaisonAvenant?.enAttente
+  const montantFacturable = comparaisonAvenant ? comparaisonAvenant.montantSigne : totalVenteGlobal
+  const resteAFacturer = montantFacturable - totalFcli
 
   return (
     <div style={{ fontFamily: fonts.display, color: colors.ink, height: '100vh', display: 'flex', flexDirection: 'column', background: colors.bg }}>
@@ -2951,12 +3082,19 @@ export default function ProjetDetail() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexShrink: 0, justifyContent: isMobile ? 'space-between' : 'flex-start' }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 17, color: colors.ink, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(totalVenteGlobal)}</div>
+            <div style={{ fontWeight: 700, fontSize: 17, color: colors.ink, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(montantFacturable)}</div>
             {/* Total déjà net de la remise exceptionnelle (voir
                 totalVenteGlobal plus haut) — ce petit rappel évite de
                 penser à une erreur de saisie en comparant à vue avec le
-                total des lignes de l'onglet Lignes. */}
-            {montantRemise > 0 && <div style={{ fontSize: 10, color: colors.inkFaint }}>dont −{fmt(montantRemise)} de remise</div>}
+                total des lignes de l'onglet Lignes. Une fois le devis
+                signé, c'est le montant signé (voir montantFacturable), et
+                un avenant pas encore validé est signalé juste dessous. */}
+            {avenantEnAttente ? (
+              <button onClick={() => setTab('lignes')} title="Voir l'avenant en attente (onglet Lignes)"
+                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 10.5, color: colors.warning, fontFamily: fonts.display, textAlign: 'left' }}>
+                Avenant en attente : {comparaisonAvenant.ecart > 0 ? '+' : ''}{fmt(comparaisonAvenant.ecart)}
+              </button>
+            ) : montantRemise > 0 && <div style={{ fontSize: 10, color: colors.inkFaint }}>dont −{fmt(montantRemise)} de remise</div>}
           </div>
           <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: colors.inkMuted }}>
             <span style={marker(statutProjetMarker[projet.statut])} />{projet.statut}
@@ -3166,11 +3304,13 @@ export default function ProjetDetail() {
                 setValidationError('')
                 setValidating(true)
                 const preuve = preuves[nextStatut]
+                let documentSigne = null
 
                 if (preuve?.type === 'upload') {
                   if (!validationDoc) { setValidationError('Veuillez uploader le devis signé.'); setValidating(false); return }
                   const fileName = Date.now() + '_' + validationDoc.name.replace(/[^a-zA-Z0-9._-]/g, '_')
-                  const { error: uploadError } = await supabase.storage.from('documents').upload('projets/' + id + '/officiels/' + fileName, validationDoc)
+                  documentSigne = 'projets/' + id + '/officiels/' + fileName
+                  const { error: uploadError } = await supabase.storage.from('documents').upload(documentSigne, validationDoc)
                   if (uploadError) { setValidationError('Erreur upload : ' + uploadError.message); setValidating(false); return }
                   // Rafraîchir les docs officiels
                   const { data: newDocs } = await supabase.storage.from('documents').list('projets/' + id + '/officiels')
@@ -3199,11 +3339,18 @@ export default function ProjetDetail() {
                   // une remise active, ce garde-fou exigeait de facturer un
                   // montant que le client ne doit plus, bloquant le passage
                   // en finalisation indéfiniment.
-                  const resteAFacturer = Math.round((totalVenteGlobal - totalFcliEnvoyees) * 100) / 100
+                  // Base : le montant signé en vigueur (montantFacturable,
+                  // voir lib/avenants.js) — un avenant pas encore validé ne
+                  // compte pas, et bloque le passage tant qu'il est en
+                  // attente (demande de Louis : ne pas se perdre dans le
+                  // suivi des plus/moins-values).
+                  if (avenantEnAttente) { setValidationError('Un avenant (' + fmt(comparaisonAvenant.ecart) + ') attend sa validation dans l\'onglet Lignes : valide-le avant de passer en finalisation.'); setValidating(false); return }
+                  const resteAFacturer = Math.round((montantFacturable - totalFcliEnvoyees) * 100) / 100
                   if (resteAFacturer > 0.01) { setValidationError('Il reste ' + fmt(resteAFacturer) + ' à facturer au client avant de pouvoir passer en finalisation.'); setValidating(false); return }
                 }
 
                 if (preuve?.type === 'auto' && nextStatut === 'Clôturé') {
+                  if (avenantEnAttente) { setValidationError('Un avenant (' + fmt(comparaisonAvenant.ecart) + ') attend sa validation dans l\'onglet Lignes : valide-le avant de clôturer le projet.'); setValidating(false); return }
                   // Re-vérifié ici aussi (pas seulement à l'entrée en
                   // Finalisation) : une commande a pu être ajoutée, ou
                   // repassée en Brouillon, après coup — voir le commentaire
@@ -3236,6 +3383,7 @@ export default function ProjetDetail() {
                 const { error: statutError } = await supabase.from('projets').update({ statut: nextStatut }).eq('id', id)
                 if (statutError) { setValidationError('Erreur : ' + statutError.message); setValidating(false); return }
                 setProjet(prev => ({ ...prev, statut: nextStatut }))
+                if (nextStatut === 'Devis signé') await enregistrerDevisSigne(documentSigne)
                 setShowValidation(false)
                 setValidationDoc(null)
                 setValidationDate('')
@@ -3436,7 +3584,10 @@ export default function ProjetDetail() {
                       ['Contact', projet.client_contacts ? (projet.client_contacts.type + (projet.client_contacts.nom ? ' — ' + projet.client_contacts.nom : '')) : null],
                       ['Statut', projet.statut],
                       ['Surface', projet.surface ? projet.surface + ' m²' : null],
-                      ['Montant HT', fmt(totalVenteGlobal)],
+                      // Montant signé en vigueur une fois le devis signé
+                      // (voir montantFacturable), avec l'avenant en attente
+                      // à côté s'il y en a un.
+                      [comparaisonAvenant ? 'Montant HT signé' : 'Montant HT', fmt(montantFacturable) + (avenantEnAttente ? ' (avenant en attente : ' + (comparaisonAvenant.ecart > 0 ? '+' : '') + fmt(comparaisonAvenant.ecart) + ')' : '')],
                       // N'apparaît que si une remise exceptionnelle est
                       // active (onglet Lignes) — voir montantRemise plus
                       // haut dans ce composant.
@@ -3489,6 +3640,18 @@ export default function ProjetDetail() {
         {/* ── LIGNES ── */}
         {tab === 'lignes' && (
           <div>
+            {/* Devis signé : suivi des avenants (plus/moins-values) — voir
+                lib/avenants.js et components/SuiviAvenants.jsx. */}
+            <SuiviAvenants
+              comparaison={comparaisonAvenant}
+              avenants={avenants}
+              prochainNumero={(referenceSignee?.numero ?? 0) + 1}
+              lignesNonSauvegardees={Object.keys(lignesEditees).length}
+              isMobile={isMobile}
+              onApercuAvenant={ouvrirApercuAvenant}
+              onApercuDocument={a => ouvrirApercuFichier(a.numero === 0 ? 'Devis signé' : 'Avenant n°' + a.numero + ' signé', a.fichier_path)}
+              onValider={validerAvenant}
+            />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <div style={{ fontSize: 15, fontWeight: 600 }}>
                 Lignes du projet
@@ -5153,14 +5316,19 @@ export default function ProjetDetail() {
               <div>
                 <div style={{ fontSize: 15, fontWeight: 600 }}>Factures clients · <span style={{ color: colors.success, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(totalFcli)}</span></div>
                 {/* Reste à facturer / % déjà facturé — par rapport au budget
-                    vente du devis (totalVenteGlobal/resteAFacturer, voir plus
+                    vente du devis (montantFacturable/resteAFacturer, voir plus
                     haut), même base que le récapitulatif affiché dans le
                     formulaire "+ Nouvelle facture" ci-dessous. N'a de sens
                     que si le devis a des lignes chiffrées. */}
-                {totalVenteGlobal > 0 && (
+                {montantFacturable > 0 && (
                   <div style={{ fontSize: 12, color: colors.inkMuted, marginTop: 4 }}>
                     Reste à facturer : <span style={{ fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: resteAFacturer >= 0 ? colors.ink : colors.danger }}>{fmt(resteAFacturer)}</span>
-                    {' '}· <span style={{ fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: colors.ink }}>{(totalFcli / totalVenteGlobal * 100).toFixed(1)}%</span> déjà facturé
+                    {' '}· <span style={{ fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: colors.ink }}>{(totalFcli / montantFacturable * 100).toFixed(1)}%</span> déjà facturé
+                  </div>
+                )}
+                {avenantEnAttente && (
+                  <div style={{ fontSize: 12, color: colors.warning, marginTop: 4 }}>
+                    Avenant de {comparaisonAvenant.ecart > 0 ? '+' : ''}{fmt(comparaisonAvenant.ecart)} en attente de validation : il ne peut pas être facturé avant d'être validé (onglet Lignes).
                   </div>
                 )}
               </div>
@@ -5213,16 +5381,16 @@ export default function ProjetDetail() {
                 ) : (() => {
                   const saisie = parseFloat(formFcli.montant_ht) || 0
                   const resteApres = resteAFacturer - saisie
-                  const pctSaisi = totalVenteGlobal > 0 ? (saisie / totalVenteGlobal * 100) : 0
+                  const pctSaisi = montantFacturable > 0 ? (saisie / montantFacturable * 100) : 0
                   return (
                     <div style={{ borderTop: '1px solid ' + colors.line, borderBottom: '1px solid ' + colors.line, padding: '12px 0', marginBottom: 14, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
                       <div>
-                        <div style={fieldLabel}>Budget vente (devis)</div>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: colors.ink, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(totalVenteGlobal)}</div>
+                        <div style={fieldLabel}>{comparaisonAvenant ? 'Montant signé' : 'Budget vente (devis)'}</div>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: colors.ink, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(montantFacturable)}</div>
                       </div>
                       <div>
                         <div style={fieldLabel}>Déjà facturé</div>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: colors.success, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(totalFcli)}{totalVenteGlobal > 0 && <span style={{ fontSize: 11, color: colors.inkMuted, fontWeight: 400 }}> · {(totalFcli / totalVenteGlobal * 100).toFixed(1)}%</span>}</div>
+                        <div style={{ fontSize: 14, fontWeight: 700, color: colors.success, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums' }}>{fmt(totalFcli)}{montantFacturable > 0 && <span style={{ fontSize: 11, color: colors.inkMuted, fontWeight: 400 }}> · {(totalFcli / montantFacturable * 100).toFixed(1)}%</span>}</div>
                       </div>
                       <div>
                         <div style={fieldLabel}>{saisie > 0 ? 'Reste après cette facture' : 'Reste à facturer'}</div>
@@ -5254,11 +5422,11 @@ export default function ProjetDetail() {
                     )}</div>
                   <div><label style={fieldLabel}>— ou % du devis</label>
                     <div style={{ position: 'relative' }}>
-                      <input type="number" min="0" max="100" value={formFcliPct} placeholder="Ex: 30" disabled={totalVenteGlobal <= 0}
+                      <input type="number" min="0" max="100" value={formFcliPct} placeholder="Ex: 30" disabled={montantFacturable <= 0}
                         onChange={e => {
                           const pct = e.target.value
                           setFormFcliPct(pct)
-                          const montant = totalVenteGlobal > 0 && pct !== '' ? (totalVenteGlobal * parseFloat(pct) / 100) : ''
+                          const montant = montantFacturable > 0 && pct !== '' ? (montantFacturable * parseFloat(pct) / 100) : ''
                           setFormFcli(p => ({ ...p, montant_ht: montant === '' ? '' : montant.toFixed(2) }))
                         }}
                         style={{ ...inputUnderline, paddingRight: 20 }} />

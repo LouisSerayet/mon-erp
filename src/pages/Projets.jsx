@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase'
 import { useNavigate } from 'react-router-dom'
 import { useIsMobile } from '../lib/useIsMobile'
 import { fmtEUR as fmt, ligneCompteDansTotal, calculerMarge, totalVenteNetRemise } from '../lib/calculs'
+import { caProjet, estSigne } from '../lib/avenants'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
 import { IconClient, IconFournisseur, IconCommande } from '../components/Icons'
 
@@ -349,7 +350,10 @@ export default function Projets() {
     // (voir ProjetDetail.jsx, onglet Lignes) doit compter pour son CA net,
     // pas le total brut des lignes — sinon ce widget et le total du
     // dashboard surestiment le CA réel du périmètre sélectionné.
-    ca: totalVenteNetRemise(pr, pr.montant_ht || facturation.venteParProjet[pr.id] || 0),
+    // caProjet : une fois le devis signé, le montant signé en vigueur
+    // (devis + avenants validés, voir lib/avenants.js) — un avenant pas
+    // encore validé ne gonfle pas le CA.
+    ca: caProjet(pr, pr.montant_ht || facturation.venteParProjet[pr.id] || 0),
     coutPrevu: facturation.achatParProjet[pr.id] || 0,
     coutEngage: facturation.commandeParProjet[pr.id] || 0,
   }))
@@ -678,7 +682,14 @@ export default function Projets() {
               // devis n'a normalement aucune facture, une barre à 0% ne
               // ferait que bruiter la liste (voir STATUTS_AVEC_FACTURATION).
               const hasBars = STATUTS_AVEC_FACTURATION.includes(p.statut)
-              const ca = totalVenteNetRemise(p, p.montant_ht || facturation.venteParProjet[p.id] || 0)
+              const ca = caProjet(p, p.montant_ht || facturation.venteParProjet[p.id] || 0)
+              // Avenant en attente (voir lib/avenants.js) : repéré ici à
+              // partir du seul total des lignes (projets.montant_ht) comparé
+              // au montant signé — suffisant pour la liste ; le détail est
+              // dans l'onglet Lignes du projet.
+              const ecartAvenant = estSigne(p.statut) && p.montant_signe_ht != null
+                ? Math.round((totalVenteNetRemise(p, p.montant_ht || 0) - Number(p.montant_signe_ht)) * 100) / 100
+                : 0
               const achatPrevu = facturation.achatParProjet[p.id] || 0
               const factClient = facturation.factClientParProjet[p.id] || 0
               const factFournisseur = facturation.factFournisseurParProjet[p.id] || 0
@@ -749,7 +760,12 @@ export default function Projets() {
                           montant (qui varie selon le nombre de chiffres) et
                           de faire sauter "Supprimer" d'une ligne à l'autre. */}
                       <div style={{ width: isMobile ? undefined : 150, flexShrink: 0 }}>
-                        <div style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 15, fontVariantNumeric: 'tabular-nums', marginBottom: 4 }}>{fmt(totalVenteNetRemise(p, p.montant_ht))}</div>
+                        <div style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 15, fontVariantNumeric: 'tabular-nums', marginBottom: 4 }}>{fmt(caProjet(p, p.montant_ht))}</div>
+                        {Math.abs(ecartAvenant) >= 0.01 && (
+                          <div title="Les lignes ne correspondent plus au montant signé : avenant à valider dans l'onglet Lignes du projet" style={{ fontSize: 10.5, color: colors.warning, marginBottom: 4 }}>
+                            Avenant en attente : {ecartAvenant > 0 ? '+' : ''}{fmt(ecartAvenant)}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: colors.inkMuted, justifyContent: isMobile ? 'flex-start' : 'flex-end' }}>
                           <span style={marker(statutProjetMarker[p.statut])} />{p.statut}
                         </div>

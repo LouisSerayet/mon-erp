@@ -10,6 +10,7 @@ import { envoyerFacturesPennylane } from '../lib/usePennylane'
 import { chargerProfilsParEmail, contactPourProjet } from '../lib/contacts'
 import { getBankAccounts } from '../lib/useQonto'
 import { calculerEcheance } from '../lib/calculs'
+import { caProjet } from '../lib/avenants'
 import { ttcDepuisHt } from '../lib/tva'
 // Rendu "présentable" (PDF) de la trésorerie prévisionnelle — même mise en
 // page que les devis/factures, voir genererPdfTresoreriePrevisionnelle.
@@ -198,7 +199,10 @@ export default function Exports() {
       supabase.from('factures_cli').select('numero, date_facture, date_echeance, montant_ht, statut, projet_id, projets(nom, taux_tva)').is('deleted_at', null),
       supabase.from('factures_frs').select('numero, date_facture, date_echeance, montant_ht, taux_tva, statut, commande_id, projet_id, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)').is('deleted_at', null),
       supabase.from('commandes').select('id, numero, montant_ht, taux_tva, regime_tva, statut, projet_id, projets(nom, date_fin_prevue), fournisseurs(nom, delai_paiement_jours, delai_paiement_fin_mois)').is('deleted_at', null),
-      supabase.from('projets').select('id, nom, statut, montant_ht, taux_tva, date_fin_prevue, clients(delai_paiement_jours, delai_paiement_fin_mois)').is('deleted_at', null),
+      // '*' plutôt qu'une liste de colonnes : caProjet (plus bas) lit la
+      // remise et montant_signe_ht, sans casser la requête tant que la
+      // migration des avenants n'est pas passée.
+      supabase.from('projets').select('*, clients(delai_paiement_jours, delai_paiement_fin_mois)').is('deleted_at', null),
     ])
     if (errCli) throw errCli
     if (errFrs) throw errFrs
@@ -315,7 +319,10 @@ export default function Exports() {
     const projetsResteAFacturerTous = (proj || [])
       .filter(p => p.statut === 'En cours')
       .map(p => {
-        const reste = arrondi((p.montant_ht || 0) - (factureCliParProjet[p.id] || 0))
+        // Montant signé en vigueur (devis + avenants validés, remise
+        // déduite — voir lib/avenants.js) : un avenant pas encore validé
+        // n'est pas un encaissement attendu.
+        const reste = arrondi(caProjet(p, p.montant_ht || 0) - (factureCliParProjet[p.id] || 0))
         const resteTtc = ttcDepuisHt(reste, p.taux_tva ?? 20)
         const ancreDate = p.date_fin_prevue || derniereFactureCliParProjet[p.id] || null
         const ancreSource = p.date_fin_prevue ? 'Date de fin de projet' : (ancreDate ? 'Dernière facture client du projet' : null)
