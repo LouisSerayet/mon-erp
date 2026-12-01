@@ -72,8 +72,16 @@ function joursEntre(a, b) {
   return Number.isNaN(diff) ? null : diff / 86400000
 }
 
+// Montant tel qu'il sera enregistré : négatif pour un avoir (voir
+// sql/avoir_facture_frs_migration.sql) — saisi en positif dans le formulaire,
+// plus naturel, comme côté avoirs clients.
+function montantEnregistre(f) {
+  const n = Math.abs(parseFloat(f.montant_ht) || 0)
+  return f.avoir ? -n : n
+}
+
 function doublonProbable(item, f, facturesExistantes, depensesExistantes) {
-  const montant = parseFloat(f.montant_ht)
+  const montant = montantEnregistre(f)
   if (!montant || !Number.isFinite(montant)) return null
   const montantCents = Math.round(montant * 100)
   const refDate = f.date_facture || item.recu_le || null
@@ -114,14 +122,20 @@ export default function BoiteReceptionFactures() {
       // une explicitement (voir dateEcheanceDetectee ci-dessous et
       // editForm — même calcul que echeanceFfrsAuto dans ProjetDetail.jsx).
       supabase.from('fournisseurs').select('id, nom, delai_paiement_jours, delai_paiement_fin_mois').is('deleted_at', null).order('nom'),
-      supabase.from('commandes').select('id, numero, description, fournisseur_id, projet_id').is('deleted_at', null),
+      // montant_ht/statut : pour montrer, sur chaque facture reçue, ce que
+      // représente la facture par rapport à sa commande (déjà facturé, reste)
+      // et repérer les commandes pas encore facturées — voir suiviCommande.
+      supabase.from('commandes').select('id, numero, description, fournisseur_id, projet_id, montant_ht, statut').is('deleted_at', null),
       supabase.from('projets').select('id, nom').is('deleted_at', null).order('nom'),
       // Pour la détection de doublon ci-dessous (voir doublonProbable) —
       // toutes les factures fournisseurs et dépenses générales déjà en
       // base, quel que soit leur statut ou leur origine (saisie manuelle,
       // "+ Créer une dépense" depuis Qonto, ou une précédente validation
       // ici même).
-      supabase.from('factures_frs').select('id, numero, montant_ht, date_facture').is('deleted_at', null),
+      // '*' : commande_id/fournisseur_id pour le suivi par commande, et
+      // type_facture (avoirs) sans casser la requête si la migration des
+      // avoirs fournisseurs n'est pas encore passée.
+      supabase.from('factures_frs').select('*').is('deleted_at', null),
       supabase.from('depenses_generales').select('id, numero, libelle, montant_ht, date_facture').is('deleted_at', null),
     ])
     setBoite(items || [])
@@ -161,7 +175,12 @@ export default function BoiteReceptionFactures() {
           // d'une facture varie d'un fournisseur à l'autre, donc à
           // vérifier avant de valider. Reste vide si rien n'a été trouvé.
           numero: item.numero_facture_detecte || '',
-          montant_ht: item.montant_ht_detecte != null ? String(item.montant_ht_detecte) : '',
+          montant_ht: item.montant_ht_detecte != null ? String(Math.abs(item.montant_ht_detecte)) : '',
+          // Avoir reconnu sur le PDF (voir estUnAvoir dans
+          // api/import-factures-frs.js) : montant saisi en positif,
+          // enregistré en négatif — voir montantEnregistre.
+          avoir: !!item.est_avoir_detecte,
+          facture_origine_id: item.facture_origine_detectee_id || '',
           taux_tva: item.taux_tva_detecte ?? tauxTvaDepense(CATEGORIES[0]),
           statut: 'À payer',
           date_facture: item.date_facture_detectee || '',
@@ -200,6 +219,9 @@ export default function BoiteReceptionFactures() {
       if (champ === 'fournisseur_id') {
         const c = commandes.find(c => c.id === courant.commande_id)
         if (c && c.fournisseur_id !== valeur) courant.commande_id = ''
+        // Même chose pour la facture d'origine d'un avoir.
+        const origine = facturesExistantes.find(x => x.id === courant.facture_origine_id)
+        if (origine && origine.fournisseur_id !== valeur) courant.facture_origine_id = ''
       }
       // Changer de catégorie de dépense met à jour le taux de TVA par
       // défaut associé (ex. Assurance -> 0%) — même logique que le
@@ -248,12 +270,17 @@ export default function BoiteReceptionFactures() {
     if (!f.numero?.trim()) { alert('Le numéro de facture est obligatoire.'); return }
     setBusyId(item.id); setError('')
 
+    const origine = f.avoir && f.facture_origine_id ? facturesExistantes.find(x => x.id === f.facture_origine_id) : null
     const { data: inserted, error: insertErr } = await supabase.from('factures_frs').insert([{
       fournisseur_id: f.fournisseur_id,
       commande_id: f.commande_id || null,
       projet_id: f.projet_id,
       numero: f.numero.trim(),
-      montant_ht: parseFloat(f.montant_ht) || 0,
+      montant_ht: montantEnregistre(f),
+      // Avoir fournisseur (sql/avoir_facture_frs_migration.sql) : colonnes
+      // ajoutées seulement dans ce cas, une facture normale reste
+      // enregistrable même sans la migration.
+      ...(f.avoir ? { type_facture: 'avoir', facture_origine_id: origine?.id || null, facture_origine_numero: origine?.numero || null } : {}),
       // Avant, le taux de TVA n'était même pas demandé ici : la facture
       // créée retombait silencieusement sur l'hypothèse par défaut de
       // l'app (20%, voir sql/taux_tva_achats_migration.sql) alors qu'il
@@ -265,7 +292,7 @@ export default function BoiteReceptionFactures() {
       fichier_path: item.fichier_path, // déjà archivé lors de l'import, pas besoin de re-uploader
     }]).select().single()
 
-    if (insertErr) { setError('Erreur lors de la création de la facture : ' + insertErr.message); setBusyId(null); return }
+    if (insertErr) { setError('Erreur lors de la création de la facture : ' + insertErr.message + (f.avoir && /type_facture|facture_origine/.test(insertErr.message) ? ' — la migration sql/avoir_facture_frs_migration.sql a-t-elle été exécutée ?' : '')); setBusyId(null); return }
 
     // Même comportement qu'une création manuelle (voir ProjetDetail.jsx,
     // ajouterFactureFrs) : envoi automatique à Pennylane, non bloquant.
@@ -301,7 +328,7 @@ export default function BoiteReceptionFactures() {
       categorie: f.categorie || CATEGORIES[0],
       numero: f.numero?.trim() || null,
       fournisseur_id: f.fournisseur_id || null,
-      montant_ht: parseFloat(f.montant_ht) || 0,
+      montant_ht: montantEnregistre(f),
       taux_tva: Number(f.taux_tva ?? tauxTvaDepense(f.categorie)),
       statut: f.statut || 'À payer',
       date_facture: f.date_facture || null,
@@ -324,7 +351,89 @@ export default function BoiteReceptionFactures() {
     setBusyId(null)
   }
 
-  const commandesDuFournisseur = fId => commandes.filter(c => c.fournisseur_id === fId)
+  // ── Suivi par commande ───────────────────────────────────────────
+  // Demandé par Louis : voir, pour chaque facture reçue, combien elle
+  // représente de sa commande (et ce qui a déjà été facturé dessus), pour
+  // ne pas surfacturer une commande ni en oublier une. Déjà facturé = toutes
+  // les factures fournisseurs déjà enregistrées sur la commande, avoirs
+  // compris (montant négatif).
+  const factureParCommande = facturesExistantes.reduce((acc, x) => {
+    if (x.commande_id) acc[x.commande_id] = (acc[x.commande_id] || 0) + (Number(x.montant_ht) || 0)
+    return acc
+  }, {})
+  const resteCommande = c => Math.round(((Number(c.montant_ht) || 0) - (factureParCommande[c.id] || 0)) * 100) / 100
+  const commandeOuverte = c => c.statut !== 'Annulée' && resteCommande(c) > 0.01
+  // Commandes du fournisseur, celles qui restent à facturer en premier.
+  const commandesDuFournisseur = fId => commandes
+    .filter(c => c.fournisseur_id === fId)
+    .sort((a, b) => Number(commandeOuverte(b)) - Number(commandeOuverte(a)) || String(a.numero || '').localeCompare(String(b.numero || '')))
+  const libelleCommande = c => (c.numero || c.description || 'Commande') + ' — ' + fmt(c.montant_ht) + ' HT'
+    + (c.statut === 'Annulée' ? ' (annulée)' : commandeOuverte(c) ? ' · reste ' + fmt(resteCommande(c)) : ' · entièrement facturée')
+  const nomProjet = pid => projets.find(p => p.id === pid)?.nom || ''
+
+  // Encadré sous le formulaire d'une facture liée à un projet :
+  //  * commande choisie → montant de la commande, déjà facturé, part que
+  //    représente cette facture, reste après validation (alerte en cas de
+  //    dépassement ou de commande annulée) ;
+  //  * pas de commande → rappel des commandes de ce fournisseur pas encore
+  //    entièrement facturées, avec celle dont le reste correspond au montant
+  //    de la facture mise en avant, pour ne pas en oublier une.
+  function blocSuiviCommande(item, f) {
+    const montant = montantEnregistre(f)
+    const pct = (part, total) => (total ? (part / total * 100).toFixed(0) + ' %' : '—')
+    const commande = commandes.find(c => c.id === f.commande_id)
+    if (commande) {
+      const montantCommande = Number(commande.montant_ht) || 0
+      const deja = factureParCommande[commande.id] || 0
+      const resteApres = Math.round((montantCommande - deja - montant) * 100) / 100
+      const cellule = (label, valeur, sous, couleur) => (
+        <div style={{ minWidth: 0 }}>
+          <div style={fieldLabel}>{label}</div>
+          <div style={{ fontSize: 14, fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums', color: couleur || colors.ink }}>{valeur}</div>
+          {sous && <div style={{ fontSize: 11, color: colors.inkMuted }}>{sous}</div>}
+        </div>
+      )
+      return (
+        <div style={{ borderTop: '1px solid ' + colors.line, borderBottom: '1px solid ' + colors.line, padding: '12px 0', marginBottom: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, 1fr)', gap: 12 }}>
+            {cellule('Commande ' + (commande.numero || ''), fmt(montantCommande), nomProjet(commande.projet_id))}
+            {cellule('Déjà facturé', fmt(deja), pct(deja, montantCommande) + ' de la commande', deja ? colors.success : colors.inkFaint)}
+            {cellule(f.avoir ? 'Cet avoir' : 'Cette facture', fmt(montant), pct(montant, montantCommande) + ' de la commande', f.avoir ? colors.danger : colors.ink)}
+            {cellule('Reste après', fmt(resteApres), Math.abs(resteApres) < 0.01 ? 'Commande entièrement facturée' : null, resteApres < -0.01 ? colors.danger : Math.abs(resteApres) < 0.01 ? colors.success : colors.ink)}
+          </div>
+          {resteApres < -0.01 && (
+            <div style={{ fontSize: 12, color: colors.danger, marginTop: 8 }}>
+              Cette facture dépasse la commande de {fmt(-resteApres)} : vérifie le montant, la commande choisie, ou s'il manque un avenant sur la commande.
+            </div>
+          )}
+          {commande.statut === 'Annulée' && (
+            <div style={{ fontSize: 12, color: colors.danger, marginTop: 8 }}>Cette commande est annulée : es-tu sûr que c'est la bonne ?</div>
+          )}
+        </div>
+      )
+    }
+    if (!f.fournisseur_id) return null
+    const ouvertes = commandesDuFournisseur(f.fournisseur_id).filter(commandeOuverte)
+    if (!ouvertes.length) return null
+    const correspond = c => montant > 0 && (Math.abs(resteCommande(c) - montant) < 1 || Math.abs((Number(c.montant_ht) || 0) - montant) < 1)
+    return (
+      <div style={{ borderLeft: '2px solid ' + colors.warning, padding: '8px 12px', marginBottom: 14, fontSize: 12.5 }}>
+        <div style={{ color: colors.warning, marginBottom: 6 }}>
+          Aucune commande choisie — {ouvertes.length > 1 ? 'ce fournisseur a ' + ouvertes.length + ' commandes' : 'ce fournisseur a une commande'} pas encore entièrement facturée{ouvertes.length > 1 ? 's' : ''} :
+        </div>
+        {ouvertes.map(c => (
+          <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '3px 0' }}>
+            <span style={{ minWidth: 0 }}>
+              <strong>{c.numero || c.description || 'Commande'}</strong>
+              <span style={{ color: colors.inkMuted }}>{nomProjet(c.projet_id) ? ' · ' + nomProjet(c.projet_id) : ''} · {fmt(c.montant_ht)} HT · reste {fmt(resteCommande(c))}</span>
+              {correspond(c) && <span style={{ marginLeft: 8, fontSize: 11, color: colors.success, fontWeight: 600 }}>montant identique à cette facture</span>}
+            </span>
+            <button onClick={() => editForm(item.id, 'commande_id', c.id)} style={{ ...quietLink, fontSize: 12 }}>Choisir</button>
+          </div>
+        ))}
+      </div>
+    )
+  }
 
   return (
     <div style={{ padding: isMobile ? '28px 18px 60px' : '48px 40px 80px', fontFamily: fonts.display, color: colors.ink, maxWidth: 1180, margin: '0 auto' }}>
@@ -405,6 +514,29 @@ export default function BoiteReceptionFactures() {
                     ))}
                   </div>
 
+                  {/* Facture ou avoir (voir montantEnregistre et
+                      sql/avoir_facture_frs_migration.sql) — pré-réglé sur
+                      « Avoir » quand le PDF en est un (estUnAvoir). */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', marginBottom: 16 }}>
+                    <div style={{ display: 'flex', gap: 0, border: '1px solid ' + colors.line, width: 'fit-content' }}>
+                      {[{ id: false, label: 'Facture' }, { id: true, label: 'Avoir' }].map(o => (
+                        <button key={String(o.id)} onClick={() => editForm(item.id, 'avoir', o.id)}
+                          style={{
+                            padding: '5px 12px', border: 'none', cursor: 'pointer', fontSize: 12, fontFamily: fonts.display,
+                            background: !!f.avoir === o.id ? (o.id ? colors.danger : colors.ink) : 'transparent',
+                            color: !!f.avoir === o.id ? colors.surface : colors.inkMuted,
+                          }}>
+                          {o.label}
+                        </button>
+                      ))}
+                    </div>
+                    {f.avoir && (
+                      <span style={{ fontSize: 12, color: colors.danger }}>
+                        {item.est_avoir_detecte ? 'Avoir reconnu sur le PDF — ' : ''}enregistré en négatif : il vient en déduction des achats et de ce qui reste à payer au fournisseur.
+                      </span>
+                    )}
+                  </div>
+
                   {f.type === 'depense' ? (
                     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(2, 1fr)', gap: 16, marginBottom: 14 }}>
                       <div style={{ gridColumn: 'span 2' }}>
@@ -429,7 +561,7 @@ export default function BoiteReceptionFactures() {
                         <input value={f.numero || ''} onChange={e => editForm(item.id, 'numero', e.target.value)} style={inputUnderline} />
                       </div>
                       <div>
-                        <label style={fieldLabel}>Montant HT</label>
+                        <label style={fieldLabel}>{f.avoir ? "Montant de l'avoir HT" : 'Montant HT'}</label>
                         <SaisieMontantTva montantHt={f.montant_ht} tauxTva={f.taux_tva}
                           onChangeMontant={v => editForm(item.id, 'montant_ht', v)}
                           onChangeTaux={v => editForm(item.id, 'taux_tva', v)} />
@@ -463,7 +595,7 @@ export default function BoiteReceptionFactures() {
                         <label style={fieldLabel}>Commande</label>
                         <select value={f.commande_id || ''} onChange={e => editForm(item.id, 'commande_id', e.target.value)} style={{ ...inputUnderline, cursor: 'pointer' }}>
                           <option value=''>— Aucune —</option>
-                          {commandesDuFournisseur(f.fournisseur_id).map(c => <option key={c.id} value={c.id}>{c.numero || c.description}</option>)}
+                          {commandesDuFournisseur(f.fournisseur_id).map(c => <option key={c.id} value={c.id}>{libelleCommande(c)}</option>)}
                         </select>
                       </div>
                       <div>
@@ -478,7 +610,7 @@ export default function BoiteReceptionFactures() {
                         <input value={f.numero || ''} onChange={e => editForm(item.id, 'numero', e.target.value)} style={inputUnderline} />
                       </div>
                       <div>
-                        <label style={fieldLabel}>Montant HT</label>
+                        <label style={fieldLabel}>{f.avoir ? "Montant de l'avoir HT" : 'Montant HT'}</label>
                         <SaisieMontantTva montantHt={f.montant_ht} tauxTva={f.taux_tva}
                           onChangeMontant={v => editForm(item.id, 'montant_ht', v)}
                           onChangeTaux={v => editForm(item.id, 'taux_tva', v)} />
@@ -501,9 +633,26 @@ export default function BoiteReceptionFactures() {
                     </div>
                   )}
 
+                  {f.type !== 'depense' && f.avoir && (
+                    <div style={{ marginBottom: 14 }}>
+                      <label style={fieldLabel}>Facture d'origine (facultatif)</label>
+                      <select value={f.facture_origine_id || ''} onChange={e => editForm(item.id, 'facture_origine_id', e.target.value)} style={{ ...inputUnderline, cursor: 'pointer' }}>
+                        <option value=''>— Aucune —</option>
+                        {facturesExistantes
+                          .filter(x => x.fournisseur_id === f.fournisseur_id && x.type_facture !== 'avoir' && Number(x.montant_ht) > 0)
+                          .map(x => <option key={x.id} value={x.id}>{(x.numero || 'Sans numéro') + ' — ' + fmt(x.montant_ht) + (x.date_facture ? ' · ' + fmtDate(x.date_facture) : '')}</option>)}
+                      </select>
+                      {item.facture_origine_detectee_id && f.facture_origine_id === item.facture_origine_detectee_id && (
+                        <div style={{ fontSize: 11, color: colors.inkFaint, marginTop: 4 }}>Numéro de cette facture repéré dans le PDF de l'avoir.</div>
+                      )}
+                    </div>
+                  )}
+
+                  {f.type !== 'depense' && blocSuiviCommande(item, f)}
+
                   <div style={{ display: 'flex', gap: 20, alignItems: 'center' }}>
                     <button onClick={() => valider(item)} disabled={busyId === item.id} style={{ ...quietLink, fontSize: 13 }}>
-                      {busyId === item.id ? 'Enregistrement...' : f.type === 'depense' ? 'Valider → créer la dépense générale' : 'Valider → créer la facture fournisseur'}
+                      {busyId === item.id ? 'Enregistrement...' : f.type === 'depense' ? 'Valider → créer la dépense générale' : f.avoir ? 'Valider → créer l\'avoir fournisseur' : 'Valider → créer la facture fournisseur'}
                     </button>
                     {f.type !== 'depense' && f.projet_id && (
                       <button onClick={() => navigate('/projets/' + f.projet_id)} style={{ ...quietLink, fontSize: 12, color: colors.inkFaint, borderBottomColor: colors.inkFaint }}>

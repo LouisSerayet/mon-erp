@@ -60,14 +60,59 @@ const REGEX_NUMERO_FACTURE = [
 ]
 // "net"/"base" en plus de "total"/"montant"/"sous-total" — variantes vues
 // sur des factures réelles ("Net HT", "Base HT").
-const REGEX_MONTANT_HT = /(?:total|montant|sous[-\s]?total|net|base)\s*h\.?\s*t\.?\s*[:-]?\s*(\d[\d\s.,]*\d)(?:\s*€)?/gi
+// Signe moins éventuel ignoré (un avoir affiche souvent « Total HT : -500,00 ») :
+// le montant reste positif ici, c'est le type (facture/avoir) qui donne le
+// sens — voir estUnAvoir.
+const REGEX_MONTANT_HT = /(?:total|montant|sous[-\s]?total|net|base)\s*h\.?\s*t\.?\s*[:-]?\s*[-−]?\s*(\d[\d\s.,]*\d)(?:\s*€)?/gi
 
-function extraireNumeroFacture(texte) {
-  for (const re of REGEX_NUMERO_FACTURE) {
+// Numéro d'un avoir (« Avoir n° AV-0042 ») — cherché en premier quand le
+// document est un avoir : un avoir cite souvent la facture qu'il corrige
+// (« sur facture n° F-0310 »), que REGEX_NUMERO_FACTURE prendrait sinon
+// pour son propre numéro.
+const REGEX_NUMERO_AVOIR = [
+  // n° avec le signe degré seulement (pas « no ») : « pour avoir notre... »
+  // ne doit pas être lu comme un numéro d'avoir.
+  /\bavoir\s*n[°º]\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
+  /\bn[°º]\s*(?:d['’]\s*)?avoir\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
+  /\bcredit\s*note\s*(?:number|no\.?|#)?\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
+]
+
+function extraireNumeroFacture(texte, estAvoir = false) {
+  for (const re of (estAvoir ? [...REGEX_NUMERO_AVOIR, ...REGEX_NUMERO_FACTURE] : REGEX_NUMERO_FACTURE)) {
     const m = texte.match(re)
     if (m?.[1]) return m[1].trim()
   }
   return null
+}
+
+// ── Avoir fournisseur (voir sql/avoir_facture_frs_migration.sql) ─────
+// Reconnaît une facture d'avoir à son intitulé. « AVOIR » n'est retenu
+// qu'en capitales, comme un titre de document : en minuscules, c'est le
+// plus souvent le verbe (« vous devez avoir... »). Simple suggestion, à
+// confirmer dans la Boîte de réception comme le reste.
+const REGEX_AVOIR = [
+  /\bfacture\s+d['’]\s*avoir\b/i,
+  /\bavoir\s*n[°º]/i,
+  /\bn[°º]\s*d['’]\s*avoir\b/i,
+  /\bnote\s+de\s+cr[ée]dit\b/i,
+  /\bcredit\s+note\b/i,
+  /\bAVOIR\b/,
+]
+
+function estUnAvoir(texte, sujet) {
+  return REGEX_AVOIR.some(re => re.test(texte || '') || re.test(sujet || ''))
+}
+
+// Facture d'origine d'un avoir : une facture déjà enregistrée chez ce
+// fournisseur dont le numéro apparaît dans le texte de l'avoir. Comparaison
+// sans espaces ni ponctuation, et seulement pour des numéros d'au moins 4
+// caractères (un « 12 » se retrouverait partout).
+const compact = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+function factureOrigineDetectee(texte, fournisseurId, facturesFrs) {
+  if (!fournisseurId || !texte) return null
+  const hay = compact(texte)
+  return (facturesFrs || []).find(f => f.fournisseur_id === fournisseurId && f.type_facture !== 'avoir'
+    && compact(f.numero).length >= 4 && hay.includes(compact(f.numero))) || null
 }
 
 function extraireMontantHT(texte) {
@@ -244,9 +289,13 @@ export default async function handler(req, res) {
     // Fournisseurs et commandes chargés une fois pour tout le lot — évite
     // un aller-retour Supabase par email pour un rapprochement qui ne
     // porte de toute façon que sur quelques centaines de lignes.
-    const [{ data: fournisseurs }, { data: commandes }] = await Promise.all([
+    // factures_frs : pour retrouver la facture d'origine citée dans un
+    // avoir (voir factureOrigineDetectee). '*' pour ne pas casser la requête
+    // tant que la colonne type_facture n'existe pas encore.
+    const [{ data: fournisseurs }, { data: commandes }, { data: facturesFrs }] = await Promise.all([
       db.from('fournisseurs').select('id, nom, email').is('deleted_at', null),
       db.from('commandes').select('id, numero, projet_id, fournisseur_id').is('deleted_at', null),
+      db.from('factures_frs').select('*').is('deleted_at', null),
     ])
 
     for (const msg of messages) {
@@ -294,7 +343,8 @@ export default async function handler(req, res) {
 
         const expediteurEmail = (msg.from?.emailAddress?.address || '').toLowerCase()
         const matchNumero = (texte.match(REGEX_NUMERO_COMMANDE) || (msg.subject || '').match(REGEX_NUMERO_COMMANDE) || [])[0]
-        const numeroFactureDetecte = texte ? extraireNumeroFacture(texte) : null
+        const avoirDetecte = estUnAvoir(texte, msg.subject)
+        const numeroFactureDetecte = texte ? extraireNumeroFacture(texte, avoirDetecte) : null
         const montantHtDetecte = texte ? extraireMontantHT(texte) : null
         const dateFactureDetectee = texte ? extraireDateFacture(texte) : null
         const dateEcheanceDetectee = texte ? extraireDateEcheance(texte) : null
@@ -305,6 +355,8 @@ export default async function handler(req, res) {
         const fournisseurMatch = commandeMatch
           ? (fournisseurs || []).find(f => f.id === commandeMatch.fournisseur_id)
           : (fournisseurs || []).find(f => (f.email || '').toLowerCase() === expediteurEmail)
+
+        const origine = avoirDetecte ? factureOrigineDetectee(texte, fournisseurMatch?.id, facturesFrs) : null
 
         let alerte = null
         if (!matchNumero) alerte = "Aucun numéro de commande trouvé sur la facture — demande au fournisseur de le rappeler (référence donnée à la commande)."
@@ -333,6 +385,11 @@ export default async function handler(req, res) {
           fichier_path: cheminStorage,
           texte_extrait: texte ? texte.slice(0, 20000) : null, // borne large mais raisonnable, pas la peine de stocker un roman
           alerte,
+          // Ajoutés seulement quand ils servent : sans la migration
+          // sql/avoir_facture_frs_migration.sql, une facture normale
+          // continue d'être importée sans erreur.
+          ...(avoirDetecte ? { est_avoir_detecte: true } : {}),
+          ...(origine ? { facture_origine_detectee_id: origine.id } : {}),
         }])
         if (insertErr) throw new Error('Enregistrement échoué : ' + insertErr.message)
 

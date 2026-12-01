@@ -5173,6 +5173,13 @@ export default function ProjetDetail() {
                               style={{ fontSize: 11, background: 'none', border: 'none', padding: 0, cursor: 'pointer', lineHeight: 1 }}>🔒</button>
                           )}
                           <input value={getFacFrsVal(f, 'numero')} onChange={e => editFacFrs(f.id, 'numero', e.target.value)} disabled={verrouille} style={{ ...inStyle, width: 110, fontWeight: 600, ...styleVerrouille }} />
+                          {/* Avoir fournisseur (montant négatif, voir
+                              sql/avoir_facture_frs_migration.sql et la
+                              Boîte de réception). */}
+                          {f.type_facture === 'avoir' && (
+                            <span title={f.facture_origine_numero ? 'Avoir sur la facture ' + f.facture_origine_numero : 'Avoir fournisseur'}
+                              style={{ fontSize: 10, fontWeight: 600, color: colors.danger, border: '1px solid ' + colors.danger, padding: '0 5px', whiteSpace: 'nowrap' }}>Avoir</span>
+                          )}
                         </span>
                       </td>
                       <td style={{ padding: '8px 14px' }}>
