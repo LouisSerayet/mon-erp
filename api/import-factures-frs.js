@@ -57,6 +57,10 @@ const REGEX_NUMERO_FACTURE = [
   /\bfacture\s*n[°ºo]\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
   /\bn[°ºo]\s*(?:de\s*)?facture\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
   /\binvoice\s*(?:number|no\.?|#)\s*[:-]?\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
+  // « Référence : FAC-001557 » (factures Solutions Prompteur) — juste
+  // « Référence » suivi des deux-points, pour ne pas prendre la
+  // « Référence client : ... » qui suit souvent.
+  /\br[ée]f[ée]rence\s*:\s*([A-Za-z0-9][A-Za-z0-9/.-]{2,29})/i,
 ]
 // "net"/"base" en plus de "total"/"montant"/"sous-total" — variantes vues
 // sur des factures réelles ("Net HT", "Base HT").
@@ -180,7 +184,7 @@ function extraireDateAvecLabels(texte, labels) {
 }
 
 const LABELS_DATE_FACTURE = [
-  /date\s*(?:de\s*)?facture\s*[:-]?\s*/i,
+  /date\s*(?:de\s*)?factur(?:e|ation)\s*[:-]?\s*/i,
   /facture\s+du\s*/i,
   /date\s*d['’]\s*émission\s*[:-]?\s*/i,
   /émis(?:e)?\s+le\s*/i,

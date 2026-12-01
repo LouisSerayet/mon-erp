@@ -26,6 +26,7 @@ import { markupVersHtml, domVersMarkup, interceptionEntree, interceptionCollage 
 import { estSigne, photoDevis, totalVenteNet, comparerAuDevisSigne, detailAvenant } from '../lib/avenants'
 import { genererAvenantPDF } from '../lib/pdfAvenant'
 import { SuiviAvenants } from '../components/SuiviAvenants'
+import { estAvoir, avoirsDeLaFacture, resteApresAvoirs, facturesImputables, imputerAvoirFrs, avoirsAMarquerPayes } from '../lib/avoirsFrs'
 
 const TABS = [
   { id: 'infos', label: 'Infos' },
@@ -2978,6 +2979,12 @@ export default function ProjetDetail() {
     if (changes.date_echeance !== undefined) payload.date_echeance = changes.date_echeance || null
     const { error } = await supabase.from('factures_frs').update(payload).eq('id', facture.id)
     if (error) { alert('Erreur lors de l\'enregistrement : ' + error.message); return }
+    // Facture réglée : ses avoirs partiels encore « À payer » sont réglés
+    // avec elle (voir lib/avoirsFrs.js).
+    if (changes.statut === 'Payée' && !estAvoir(facture)) {
+      const avoirs = avoirsAMarquerPayes(facture, facturesFrs)
+      if (avoirs.length) await supabase.from('factures_frs').update({ statut: 'Payée' }).in('id', avoirs.map(a => a.id))
+    }
     setFacFrsEditees(prev => { const n = { ...prev }; delete n[facture.id]; return n })
     // Reverrouille l'échéance : une prochaine modification (même dans la
     // même session) redemandera confirmation, comme pour cmdDeverrouillees.
@@ -2998,6 +3005,18 @@ export default function ProjetDetail() {
       }
       setPennylaneBusy(null)
     }
+  }
+
+  // Rattache un avoir fournisseur à la facture qu'il corrige, depuis
+  // l'onglet Factures frs (avoir validé sans facture d'origine) — mêmes
+  // règles que la Boîte de réception, voir lib/avoirsFrs.js.
+  async function imputerAvoirDepuisProjet(avoir, origineId) {
+    const origine = facturesFrs.find(x => x.id === origineId)
+    if (!origine) return
+    const err = await imputerAvoirFrs(supabase, avoir, origine, facturesFrs)
+    if (err) alert(err)
+    const { data } = await supabase.from('factures_frs').select('*, fournisseurs(id, nom, email, rue, code_postal, ville, pays, pennylane_supplier_id), commandes(numero)').eq('projet_id', id).is('deleted_at', null).order('created_at', { ascending: false })
+    setFacturesFrs(data || [])
   }
 
   async function supprimer(table, itemId) {
@@ -5158,7 +5177,9 @@ export default function ProjetDetail() {
                     const renderLigneFacFrs = (f) => {
                     const isEdited = !!facFrsEditees[f.id]
                     const inStyle = cellInput(isEdited)
-                    const enRetard = f.statut === 'À payer' && f.date_echeance && new Date(f.date_echeance) < new Date()
+                    const enRetard = !estAvoir(f) && f.statut === 'À payer' && f.date_echeance && new Date(f.date_echeance) < new Date()
+                    // Avoirs déjà imputés sur cette facture (voir lib/avoirsFrs.js).
+                    const avoirsImputes = estAvoir(f) ? [] : avoirsDeLaFacture(f, facturesFrs)
                     // Même principe que côté commandes : rien n'est modifiable
                     // tant que le cadenas n'a pas été cliqué explicitement.
                     const verrouille = !facFrsDeverrouillees.has(f.id)
@@ -5219,7 +5240,28 @@ export default function ProjetDetail() {
                         </span>
                         {enRetard && (
                           <div style={{ fontSize: 10, marginTop: 4, color: colors.danger, fontWeight: 600 }}>
-                            Impayée (en retard)
+                            Impayée (en retard){avoirsImputes.length ? ' · reste ' + fmt(resteApresAvoirs(f, facturesFrs)) : ''}
+                          </div>
+                        )}
+                        {/* Avoirs fournisseurs : imputé sur quelle facture, ou
+                            choix de la facture à solder ; côté facture,
+                            soldée (ou reste dû) par avoir. */}
+                        {estAvoir(f) ? (
+                          f.facture_origine_id ? (
+                            <div style={{ fontSize: 10, marginTop: 4, color: colors.inkMuted }}>Imputé sur {f.facture_origine_numero || 'la facture d\'origine'}</div>
+                          ) : f.statut !== 'Payée' && facturesImputables(f, facturesFrs).length > 0 && (
+                            <select value="" onChange={e => imputerAvoirDepuisProjet(f, e.target.value)} disabled={!aDroit('facture_frs_validation')}
+                              title="Choisir la facture que cet avoir vient solder ou réduire"
+                              style={{ display: 'block', marginTop: 4, fontSize: 10, border: '1px solid ' + colors.warning, color: colors.warning, background: 'transparent', fontFamily: fonts.display, cursor: 'pointer' }}>
+                              <option value="">Imputer sur…</option>
+                              {facturesImputables(f, facturesFrs).map(x => <option key={x.id} value={x.id}>{(x.numero || 'Sans numéro') + ' — reste ' + fmt(resteApresAvoirs(x, facturesFrs))}</option>)}
+                            </select>
+                          )
+                        ) : avoirsImputes.length > 0 && !enRetard && (
+                          <div style={{ fontSize: 10, marginTop: 4, color: resteApresAvoirs(f, facturesFrs) <= 0.01 ? colors.success : colors.warning }}>
+                            {resteApresAvoirs(f, facturesFrs) <= 0.01
+                              ? 'Soldée par avoir ' + avoirsImputes.map(a => a.numero).filter(Boolean).join(', ')
+                              : 'Reste ' + fmt(resteApresAvoirs(f, facturesFrs)) + ' après avoir'}
                           </div>
                         )}
                         {f.qonto_transaction_id ? (
@@ -5227,7 +5269,7 @@ export default function ProjetDetail() {
                             style={{ fontSize: 10, marginTop: 4, color: colors.focus }}>
                             Qonto{f.qonto_match_confiance === 'montant' ? ' (manuel)' : ''}
                           </div>
-                        ) : f.statut === 'Payée' ? (
+                        ) : f.statut === 'Payée' && !estAvoir(f) && avoirsImputes.length === 0 ? (
                           <div style={{ fontSize: 10, marginTop: 4, color: colors.inkFaint }}>saisi manuellement</div>
                         ) : null}
                       </td>

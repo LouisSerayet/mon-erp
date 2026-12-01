@@ -9,6 +9,7 @@ import { envoyerFactureFrsAutoPennylane } from '../lib/usePennylane'
 import { CATEGORIES } from '../lib/depenses'
 import { tauxTvaDepense } from '../lib/tva'
 import { SaisieMontantTva } from '../components/SaisieMontantTva'
+import { origineProbable, imputerAvoirFrs } from '../lib/avoirsFrs'
 
 // Boîte de réception des factures fournisseurs reçues par email — voir
 // sql/factures_frs_a_traiter_migration.sql et api/import-factures-frs.js
@@ -180,7 +181,11 @@ export default function BoiteReceptionFactures() {
           // api/import-factures-frs.js) : montant saisi en positif,
           // enregistré en négatif — voir montantEnregistre.
           avoir: !!item.est_avoir_detecte,
-          facture_origine_id: item.facture_origine_detectee_id || '',
+          // Facture d'origine : celle citée dans le PDF ; à défaut, une
+          // facture non réglée du fournisseur dont le reste dû est
+          // exactement le montant de l'avoir (voir lib/avoirsFrs.js).
+          facture_origine_id: item.facture_origine_detectee_id
+            || (item.est_avoir_detecte ? origineProbable({ fournisseur_id: item.fournisseur_id, commande_id: item.commande_id, montant_ht: -Math.abs(item.montant_ht_detecte || 0) }, fexist)?.id || '' : ''),
           taux_tva: item.taux_tva_detecte ?? tauxTvaDepense(CATEGORIES[0]),
           statut: 'À payer',
           date_facture: item.date_facture_detectee || '',
@@ -227,6 +232,11 @@ export default function BoiteReceptionFactures() {
       // défaut associé (ex. Assurance -> 0%) — même logique que le
       // formulaire de création dans tresorerie/Depenses.jsx.
       if (champ === 'categorie') courant.taux_tva = tauxTvaDepense(valeur)
+      // Passer en « Avoir » propose tout de suite la facture d'origine la
+      // plus probable (même montant restant dû chez ce fournisseur).
+      if (champ === 'avoir' && valeur && !courant.facture_origine_id) {
+        courant.facture_origine_id = origineProbable({ fournisseur_id: courant.fournisseur_id, commande_id: courant.commande_id, montant_ht: -Math.abs(parseFloat(courant.montant_ht) || 0) }, facturesExistantes)?.id || ''
+      }
       // Recalcule l'échéance quand la date de facture ou le fournisseur
       // changent (une commande déduit le fournisseur, voir plus haut) —
       // SAUF si une échéance a été directement repérée sur le PDF
@@ -293,6 +303,17 @@ export default function BoiteReceptionFactures() {
     }]).select().single()
 
     if (insertErr) { setError('Erreur lors de la création de la facture : ' + insertErr.message + (f.avoir && /type_facture|facture_origine/.test(insertErr.message) ? ' — la migration sql/avoir_facture_frs_migration.sql a-t-elle été exécutée ?' : '')); setBusyId(null); return }
+
+    // Avoir rattaché à sa facture d'origine : imputation automatique (la
+    // facture et l'avoir passent à « Payée » s'il la solde entièrement —
+    // voir lib/avoirsFrs.js).
+    if (f.avoir && origine) {
+      const errImputation = await imputerAvoirFrs(supabase, inserted, origine, facturesExistantes)
+      if (errImputation) setError(errImputation)
+    }
+    // Rechargées pour que le suivi par commande et les avoirs des autres
+    // emails en attente tiennent compte de cette validation.
+    supabase.from('factures_frs').select('*').is('deleted_at', null).then(({ data }) => { if (data) setFacturesExistantes(data) })
 
     // Même comportement qu'une création manuelle (voir ProjetDetail.jsx,
     // ajouterFactureFrs) : envoi automatique à Pennylane, non bloquant.

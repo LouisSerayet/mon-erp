@@ -7,6 +7,7 @@ import { ModalRelance } from '../components/ModalRelance'
 import { getBankAccounts } from '../lib/useQonto'
 import { useIsMobile } from '../lib/useIsMobile'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, couleurAvatar, initiales, statutProjetMarker } from '../lib/theme'
+import { estAvoir, resteApresAvoirs } from '../lib/avoirsFrs'
 
 export default function Dashboard() {
   const isMobile = useIsMobile()
@@ -78,7 +79,18 @@ export default function Dashboard() {
     ])
 
     const cmdData = cmd || []
-    const ffrsData = ffrs || []
+    // Factures fournisseurs à payer, avoirs déduits (voir lib/avoirsFrs.js) :
+    // chaque facture n'apparaît que pour ce qui reste dû après ses avoirs
+    // (une facture soldée par avoir disparaît), et un avoir déjà imputé
+    // n'est pas listé à part. Un avoir pas encore rattaché à une facture
+    // reste visible (montant négatif) pour ne pas l'oublier.
+    const ffrsBrut = ffrs || []
+    const ffrsData = [
+      ...ffrsBrut.filter(f => !estAvoir(f))
+        .map(f => ({ ...f, montant_ht: resteApresAvoirs(f, ffrsBrut) }))
+        .filter(f => f.montant_ht > 0.01),
+      ...ffrsBrut.filter(f => estAvoir(f) && !f.facture_origine_id),
+    ]
     const fcliData = fcli || []
     const depData = dep || []
     setFavoris(favs || [])
@@ -87,7 +99,7 @@ export default function Dashboard() {
     const totalFfrs = ffrsData.reduce((s, x) => s + (x.montant_ht || 0), 0)
     const totalFcli = fcliData.reduce((s, x) => s + (x.montant_ht || 0), 0)
     const totalDepenses = depData.reduce((s, x) => s + (x.montant_ht || 0), 0)
-    const ffrsEnRetard = ffrsData.filter(f => f.date_echeance && new Date(f.date_echeance) < today)
+    const ffrsEnRetard = ffrsData.filter(f => !estAvoir(f) && f.date_echeance && new Date(f.date_echeance) < today)
     const fcliEnRetard = fcliData.filter(f => f.statut === 'Envoyée' && f.date_echeance && new Date(f.date_echeance) < today)
     const depEnRetard = depData.filter(d => d.date_echeance && new Date(d.date_echeance) < today)
 
@@ -296,14 +308,14 @@ export default function Dashboard() {
             ) : (
               <>
                 {facturesFrsAPayer.map(f => {
-                  const enRetard = f.date_echeance && new Date(f.date_echeance) < new Date()
+                  const enRetard = !estAvoir(f) && f.date_echeance && new Date(f.date_echeance) < new Date()
                   return (
                     <div key={f.id} onClick={() => navigate('/projets/' + f.projet_id, { state: { tab: 'factures_frs', focusId: f.id } })}
                       style={{ padding: '12px 0', borderBottom: '1px solid ' + colors.line, display: 'flex', alignItems: 'flex-start', gap: 12, cursor: 'pointer', borderLeft: enRetard ? '2px solid ' + colors.danger : 'none', paddingLeft: enRetard ? 12 : 0, marginLeft: enRetard ? -14 : 0 }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 500, fontSize: 13 }}>{f.fournisseurs?.nom || '—'}</div>
                         <div style={{ fontSize: 11, color: enRetard ? colors.danger : colors.inkMuted, marginTop: 2 }}>
-                          {enRetard ? 'En retard · ' : ''}Échéance : {fmtDate(f.date_echeance)}
+                          {estAvoir(f) ? 'Avoir ' + (f.numero || '') + ' à imputer sur une facture' : (enRetard ? 'En retard · ' : '') + 'Échéance : ' + fmtDate(f.date_echeance)}
                         </div>
                       </div>
                       <div style={{ fontFamily: fonts.mono, fontSize: 13, fontVariantNumeric: 'tabular-nums', color: enRetard ? colors.danger : colors.warning, flexShrink: 0 }}>{fmt(f.montant_ht)}</div>
