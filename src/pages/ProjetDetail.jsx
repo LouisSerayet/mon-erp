@@ -26,6 +26,7 @@ import { markupVersHtml, domVersMarkup, interceptionEntree, interceptionCollage 
 import { estSigne, photoDevis, totalVenteNet, comparerAuDevisSigne, detailAvenant } from '../lib/avenants'
 import { genererAvenantPDF } from '../lib/pdfAvenant'
 import { SuiviAvenants } from '../components/SuiviAvenants'
+import { useLiensDocuments, lienDocument } from '../lib/documents'
 import { estAvoir, avoirsDeLaFacture, resteApresAvoirs, facturesImputables, imputerAvoirFrs, avoirsAMarquerPayes } from '../lib/avoirsFrs'
 
 const TABS = [
@@ -878,6 +879,15 @@ export default function ProjetDetail() {
   const [triFcli, setTriFcli] = useState({ col: 'date', dir: 'asc' })
   const [groupeFcli, setGroupeFcli] = useState('')
   const [groupesFcliReduits, setGroupesFcliReduits] = useState({})
+
+  // Liens signés (temporaires) des documents affichés dans l'onglet
+  // Documents et les pièces des commandes — le stockage est privé, voir
+  // lib/documents.js et getDocUrl.
+  const liensDocs = useLiensDocuments([
+    ...documents.officiels.map(d => 'projets/' + id + '/officiels/' + d.name),
+    ...documents.projet.map(d => 'projets/' + id + '/' + d.name),
+    ...Object.entries(cmdDocs).flatMap(([cmdId, docs]) => (docs || []).map(d => 'commandes/' + cmdId + '/' + d.name)),
+  ])
 
   useEffect(() => { fetchAll() }, [id])
 
@@ -1821,9 +1831,10 @@ export default function ProjetDetail() {
     fetchCmdDocs(cmdId)
   }
 
+  // Lien signé d'un document déjà listé (voir liensDocs). Le stockage est
+  // privé : plus d'adresse publique permanente (lib/documents.js).
   function getDocUrl(path) {
-    const { data } = supabase.storage.from('documents').getPublicUrl(path)
-    return data.publicUrl
+    return liensDocs[path] || undefined
   }
 
   // ── Import Excel lignes ───────────────────────────────────────
@@ -2368,9 +2379,11 @@ export default function ProjetDetail() {
   // facture reçue d'un fournisseur (factures_frs.fichier_path). Même modale
   // que les documents générés, avec l'URL du fichier au lieu d'un doc jsPDF
   // (voir previewDoc/telechargerApercu ci-dessous et PdfPreviewModal.jsx).
-  function ouvrirApercuFichier(titre, cheminStorage) {
+  async function ouvrirApercuFichier(titre, cheminStorage) {
     if (!cheminStorage) return
-    setPdfPreview({ tipo: 'fichier', titre, url: getDocUrl(cheminStorage) })
+    const url = liensDocs[cheminStorage] || await lienDocument(cheminStorage)
+    if (!url) { alert('Impossible d\'ouvrir ce document (lien non obtenu). Réessaie dans un instant.'); return }
+    setPdfPreview({ tipo: 'fichier', titre, url })
   }
   // Régénère le doc jsPDF affiché à chaque changement de pdfPreview (type,
   // langue ou document ciblé) — la génération est rapide (quelques tableaux),

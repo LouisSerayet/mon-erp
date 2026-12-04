@@ -10,6 +10,7 @@ import { CATEGORIES } from '../lib/depenses'
 import { tauxTvaDepense } from '../lib/tva'
 import { SaisieMontantTva } from '../components/SaisieMontantTva'
 import { origineProbable, imputerAvoirFrs } from '../lib/avoirsFrs'
+import { useLiensDocuments } from '../lib/documents'
 
 // Boîte de réception des factures fournisseurs reçues par email — voir
 // sql/factures_frs_a_traiter_migration.sql et api/import-factures-frs.js
@@ -42,10 +43,6 @@ const inputUnderline = {
 }
 const fieldLabel = { display: 'block', fontSize: 10.5, color: colors.inkFaint, textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 5 }
 
-function getDocUrl(path) {
-  const { data } = supabase.storage.from('documents').getPublicUrl(path)
-  return data.publicUrl
-}
 
 // ── Détection de doublon ────────────────────────────────────────────
 // Un même achat peut finir deux fois dans l'app : une fois via cette boîte
@@ -113,6 +110,8 @@ export default function BoiteReceptionFactures() {
   const [forms, setForms] = useState({}) // { [itemId]: { fournisseur_id, commande_id, projet_id, numero, montant_ht, statut, date_facture, date_echeance } }
   const [busyId, setBusyId] = useState(null)
   const [texteOuvert, setTexteOuvert] = useState(null)
+  // Liens signés des PDF reçus (stockage privé, voir lib/documents.js).
+  const liensPdf = useLiensDocuments(boite.map(item => item.fichier_path))
 
   async function charger() {
     setLoading(true)
@@ -688,7 +687,7 @@ export default function BoiteReceptionFactures() {
 
                 {item.fichier_path && (
                   <div style={{ flex: '1 1 360px', minWidth: 280, position: isMobile ? 'static' : 'sticky', top: 16 }}>
-                    <iframe src={getDocUrl(item.fichier_path)} title="Facture" style={{ width: '100%', height: isMobile ? 420 : 560, border: '1px solid ' + colors.line }} />
+                    <iframe src={liensPdf[item.fichier_path] || 'about:blank'} title="Facture" style={{ width: '100%', height: isMobile ? 420 : 560, border: '1px solid ' + colors.line }} />
                   </div>
                 )}
               </div>
