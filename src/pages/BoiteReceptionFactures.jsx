@@ -11,6 +11,7 @@ import { tauxTvaDepense } from '../lib/tva'
 import { SaisieMontantTva } from '../components/SaisieMontantTva'
 import { origineProbable, imputerAvoirFrs } from '../lib/avoirsFrs'
 import { useLiensDocuments } from '../lib/documents'
+import { blocageCommande, mentionStatutCommande } from '../lib/commandesFrs'
 
 // Boîte de réception des factures fournisseurs reçues par email — voir
 // sql/factures_frs_a_traiter_migration.sql et api/import-factures-frs.js
@@ -277,6 +278,10 @@ export default function BoiteReceptionFactures() {
     if (!f.fournisseur_id) { alert('Sélectionne le fournisseur.'); return }
     if (!f.projet_id) { alert('Sélectionne le projet concerné.'); return }
     if (!f.numero?.trim()) { alert('Le numéro de facture est obligatoire.'); return }
+    // Facture rattachée à une commande : la commande doit être validée
+    // (lib/commandesFrs.js). La facture reste dans la boîte en attendant.
+    const blocage = blocageCommande(commandes.find(c => c.id === f.commande_id))
+    if (blocage) { alert(blocage); return }
     setBusyId(item.id); setError('')
 
     const origine = f.avoir && f.facture_origine_id ? facturesExistantes.find(x => x.id === f.facture_origine_id) : null
@@ -388,7 +393,7 @@ export default function BoiteReceptionFactures() {
     .filter(c => c.fournisseur_id === fId)
     .sort((a, b) => Number(commandeOuverte(b)) - Number(commandeOuverte(a)) || String(a.numero || '').localeCompare(String(b.numero || '')))
   const libelleCommande = c => (c.numero || c.description || 'Commande') + ' — ' + fmt(c.montant_ht) + ' HT'
-    + (c.statut === 'Annulée' ? ' (annulée)' : commandeOuverte(c) ? ' · reste ' + fmt(resteCommande(c)) : ' · entièrement facturée')
+    + (c.statut === 'Annulée' ? ' (annulée)' : (commandeOuverte(c) ? ' · reste ' + fmt(resteCommande(c)) : ' · entièrement facturée') + mentionStatutCommande(c))
   const nomProjet = pid => projets.find(p => p.id === pid)?.nom || ''
 
   // Encadré sous le formulaire d'une facture liée à un projet :
@@ -426,8 +431,13 @@ export default function BoiteReceptionFactures() {
               Cette facture dépasse la commande de {fmt(-resteApres)} : vérifie le montant, la commande choisie, ou s'il manque un avenant sur la commande.
             </div>
           )}
-          {commande.statut === 'Annulée' && (
-            <div style={{ fontSize: 12, color: colors.danger, marginTop: 8 }}>Cette commande est annulée : es-tu sûr que c'est la bonne ?</div>
+          {blocageCommande(commande) && (
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', fontSize: 12, color: colors.danger, marginTop: 8 }}>
+              <span>{blocageCommande(commande)}</span>
+              {commande.projet_id && (
+                <button onClick={() => navigate('/projets/' + commande.projet_id)} style={{ ...quietLink, fontSize: 12, color: colors.danger, borderBottomColor: colors.danger }}>Ouvrir le projet</button>
+              )}
+            </div>
           )}
         </div>
       )
@@ -445,7 +455,7 @@ export default function BoiteReceptionFactures() {
           <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '3px 0' }}>
             <span style={{ minWidth: 0 }}>
               <strong>{c.numero || c.description || 'Commande'}</strong>
-              <span style={{ color: colors.inkMuted }}>{nomProjet(c.projet_id) ? ' · ' + nomProjet(c.projet_id) : ''} · {fmt(c.montant_ht)} HT · reste {fmt(resteCommande(c))}</span>
+              <span style={{ color: colors.inkMuted }}>{nomProjet(c.projet_id) ? ' · ' + nomProjet(c.projet_id) : ''} · {fmt(c.montant_ht)} HT · reste {fmt(resteCommande(c))}{mentionStatutCommande(c)}</span>
               {correspond(c) && <span style={{ marginLeft: 8, fontSize: 11, color: colors.success, fontWeight: 600 }}>montant identique à cette facture</span>}
             </span>
             <button onClick={() => editForm(item.id, 'commande_id', c.id)} style={{ ...quietLink, fontSize: 12 }}>Choisir</button>
@@ -671,8 +681,8 @@ export default function BoiteReceptionFactures() {
                   {f.type !== 'depense' && blocSuiviCommande(item, f)}
 
                   <div style={{ display: 'flex', gap: 20, alignItems: 'center' }}>
-                    <button onClick={() => valider(item)} disabled={busyId === item.id} style={{ ...quietLink, fontSize: 13 }}>
-                      {busyId === item.id ? 'Enregistrement...' : f.type === 'depense' ? 'Valider → créer la dépense générale' : f.avoir ? 'Valider → créer l\'avoir fournisseur' : 'Valider → créer la facture fournisseur'}
+                    <button onClick={() => valider(item)} disabled={busyId === item.id} style={{ ...quietLink, fontSize: 13, ...(f.type !== 'depense' && blocageCommande(commandes.find(c => c.id === f.commande_id)) ? { color: colors.inkFaint, borderBottomColor: colors.inkFaint } : {}) }}>
+                      {busyId === item.id ? 'Enregistrement...' : f.type !== 'depense' && blocageCommande(commandes.find(c => c.id === f.commande_id)) ? 'Commande à valider avant la facture' : f.type === 'depense' ? 'Valider → créer la dépense générale' : f.avoir ? 'Valider → créer l\'avoir fournisseur' : 'Valider → créer la facture fournisseur'}
                     </button>
                     {f.type !== 'depense' && f.projet_id && (
                       <button onClick={() => navigate('/projets/' + f.projet_id)} style={{ ...quietLink, fontSize: 12, color: colors.inkFaint, borderBottomColor: colors.inkFaint }}>

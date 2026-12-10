@@ -28,6 +28,7 @@ import { genererAvenantPDF } from '../lib/pdfAvenant'
 import { SuiviAvenants } from '../components/SuiviAvenants'
 import { useLiensDocuments, lienDocument } from '../lib/documents'
 import { estAvoir, avoirsDeLaFacture, resteApresAvoirs, facturesImputables, imputerAvoirFrs, avoirsAMarquerPayes } from '../lib/avoirsFrs'
+import { blocageCommande, mentionStatutCommande } from '../lib/commandesFrs'
 
 const TABS = [
   { id: 'infos', label: 'Infos' },
@@ -2608,6 +2609,10 @@ export default function ProjetDetail() {
     // trace de la dépense n'existe en dehors de l'ERP — voir aussi
     // ajouterCommande, même exigence côté commandes fournisseurs.
     if (!fileFfrs) { setError('Le PDF de la facture est obligatoire — joins le document reçu du fournisseur.'); return }
+    // Facture rattachée à une commande : la commande doit être validée
+    // (lib/commandesFrs.js).
+    const blocage = blocageCommande(commandes.find(c => c.id === formFfrs.commande_id))
+    if (blocage) { setError(blocage); return }
     setSavingFactureFrs(true)
     // date_echeance peut rester vide (verrouillée/auto-calculée tant qu'on
     // n'a pas de date_facture) — même garde-fou date que saveFacFrs, pour
@@ -2983,6 +2988,12 @@ export default function ProjetDetail() {
   async function saveFacFrs(facture) {
     const changes = facFrsEditees[facture.id]
     if (!changes) return
+    // Rattachement à une autre commande : elle doit être validée
+    // (lib/commandesFrs.js), comme à la création.
+    if (changes.commande_id && changes.commande_id !== facture.commande_id) {
+      const blocage = blocageCommande(commandes.find(c => c.id === changes.commande_id))
+      if (blocage) { alert(blocage); return }
+    }
     const payload = { ...changes }
     if (changes.montant_ht !== undefined) payload.montant_ht = parseFloat(changes.montant_ht) || 0
     // ?? et pas || : 0% est un taux valide (même remarque que saveCmd ci-dessus).
@@ -5105,7 +5116,10 @@ export default function ProjetDetail() {
                   <div><label style={fieldLabel}>Commande liée</label>
                     <select value={formFfrs.commande_id} onChange={e => setFormFfrs(p => ({ ...p, commande_id: e.target.value }))}
                       style={{ ...inputUnderline, cursor: 'pointer' }}>
-                      <option value=''>— Aucune —</option>{commandes.map(c => <option key={c.id} value={c.id}>{c.numero || c.description}</option>)}</select></div>
+                      <option value=''>— Aucune —</option>{commandes.map(c => <option key={c.id} value={c.id}>{(c.numero || c.description) + mentionStatutCommande(c)}</option>)}</select>
+                    {blocageCommande(commandes.find(c => c.id === formFfrs.commande_id)) && (
+                      <div style={{ fontSize: 11.5, color: colors.danger, marginTop: 4 }}>{blocageCommande(commandes.find(c => c.id === formFfrs.commande_id))}</div>
+                    )}</div>
                   <div><label style={fieldLabel}>Montant</label>
                     <SaisieMontantTva montantHt={formFfrs.montant_ht} tauxTva={formFfrs.taux_tva}
                       onChangeMontant={v => setFormFfrs(p => ({ ...p, montant_ht: v }))}
@@ -5225,7 +5239,7 @@ export default function ProjetDetail() {
                         <select value={getFacFrsVal(f, 'commande_id') || ''} onChange={e => editFacFrs(f.id, 'commande_id', e.target.value)} disabled={verrouille}
                           style={{ ...inStyle, width: 140, cursor: 'pointer', fontSize: 12, ...styleVerrouille }}>
                           <option value=''>— Aucune —</option>
-                          {commandes.map(c => <option key={c.id} value={c.id}>{c.numero || c.description}</option>)}
+                          {commandes.map(c => <option key={c.id} value={c.id}>{(c.numero || c.description) + mentionStatutCommande(c)}</option>)}
                         </select>
                       </td>
                       <td style={{ padding: '8px 14px', color: colors.inkFaint }}>
