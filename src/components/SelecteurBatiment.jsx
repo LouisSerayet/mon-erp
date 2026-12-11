@@ -56,14 +56,21 @@ export function SelecteurBatiment({ batiments, clientId, value, onChange, onCree
     )
   }
 
+  // Le choix « + Nouveau bâtiment… » dans la liste ne réagissait pas dans
+  // Safari pour Louis (déc. 2026) : un lien visible à côté de la liste fait
+  // la même chose, sans dépendre du menu déroulant.
+  const ouvrirCreation = () => { setErreur(''); setCreation({ nom: '', adresse: '' }) }
   return (
-    <select value={value || ''} onChange={e => {
-      if (e.target.value === NOUVEAU) { setCreation({ nom: '', adresse: '' }); return }
-      onChange(e.target.value, liste.find(b => b.id === e.target.value) || null)
-    }} style={{ cursor: 'pointer', fontFamily: fonts.display, ...inputStyle, ...style }}>
-      <option value=''>— Aucun bâtiment —</option>
-      {liste.map(b => <option key={b.id} value={b.id}>{libelleBatiment(b)}</option>)}
-      <option value={NOUVEAU}>+ Nouveau bâtiment…</option>
-    </select>
+    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14, ...style }}>
+      <select value={value || ''} onChange={e => {
+        if (e.target.value === NOUVEAU) { ouvrirCreation(); return }
+        onChange(e.target.value, liste.find(b => b.id === e.target.value) || null)
+      }} style={{ cursor: 'pointer', fontFamily: fonts.display, ...inputStyle, flex: 1, minWidth: 0 }}>
+        <option value=''>{liste.length ? '— Aucun bâtiment —' : '— Aucun bâtiment pour ce client —'}</option>
+        {liste.map(b => <option key={b.id} value={b.id}>{libelleBatiment(b)}</option>)}
+        <option value={NOUVEAU}>+ Nouveau bâtiment…</option>
+      </select>
+      <button type="button" onClick={ouvrirCreation} style={{ ...quietLink, fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0, marginBottom: 6 }}>+ Nouveau bâtiment</button>
+    </div>
   )
 }
