@@ -23,11 +23,14 @@
 //   - Impôts & taxes : par nature hors du champ de la TVA (CFE, IS...).
 //   - Banque & frais financiers : la plupart des prestations bancaires
 //     courantes sont exonérées de TVA (art. 261 C 1° du CGI).
+// Restauration : 10 % (repas au restaurant, ventes à consommer sur place —
+// art. 279 m du CGI) ; à corriger au cas par cas (alcool à 20 %...).
 // Reste approximatif pour les autres catégories (ex. Loyer & charges, qui
 // peut être exonéré ou soumis selon que le bailleur a opté pour la TVA) —
 // à corriger au cas par cas si besoin.
 export function tauxTvaDepense(categorie) {
   if (categorie === 'Assurance' || categorie === 'Impôts & taxes' || categorie === 'Banque & frais financiers') return 0
+  if (categorie === 'Restauration') return 10
   return 20
 }
 

@@ -43,6 +43,9 @@ describe('tauxTvaDepense', () => {
     expect(tauxTvaDepense('Loyer & charges')).toBe(20)
     expect(tauxTvaDepense('Autre')).toBe(20)
   })
+  it('renvoie 10% pour la restauration', () => {
+    expect(tauxTvaDepense('Restauration')).toBe(10)
+  })
 })
 
 describe('calculerTva — taux réel par ligne (achats)', () => {

@@ -494,7 +494,7 @@ export default function Rapprochement() {
               style={{ ...inputUnderline, marginBottom: 16 }} />
 
             <label style={fieldLabel}>Catégorie</label>
-            <select value={modalDepense.categorie} onChange={e => { const categorie = e.target.value; setModalDepense(p => ({ ...p, categorie, taux_tva: tauxTvaDepense(categorie) })) }}
+            <select value={modalDepense.categorie} onChange={e => { const categorie = e.target.value; const taux_tva = tauxTvaDepense(categorie); setModalDepense(p => ({ ...p, categorie, taux_tva, montant_ht: String(htDepuisTtc(Math.abs(p.transaction.amount_cents || 0) / 100, taux_tva)) })) }}
               style={{ ...inputUnderline, marginBottom: 16, cursor: 'pointer' }}>
               {CATEGORIES.map(c => <option key={c}>{c}</option>)}
             </select>
