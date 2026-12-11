@@ -6,6 +6,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import { ConditionsPaiement } from '../components/ConditionsPaiement'
 import { ContactsMultiples } from '../components/ContactsMultiples'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
+import { caProjet } from '../lib/avenants'
 
 // Suggestions de types de contact (voir client_contacts_migration.sql) — le
 // champ reste du texte libre en base, ces valeurs ne sont qu'une <datalist>
@@ -35,6 +36,11 @@ export default function Clients() {
   const [showForm, setShowForm] = useState(false)
   const [clientOuvert, setClientOuvert] = useState(null)
   const [projets, setProjets] = useState([])
+  // Bâtiments du client ouvert (sql/batiments_migration.sql) : ses projets
+  // sont regroupés par bâtiment dans la colonne de droite.
+  const [batiments, setBatiments] = useState([])
+  const [nouveauBat, setNouveauBat] = useState(null) // { nom, adresse } pendant la création
+  const [nouveauBatErreur, setNouveauBatErreur] = useState('')
   const [editMode, setEditMode] = useState(false)
   const [form, setForm] = useState({ nom: '', contact: '', email: '', telephone: '', adresse: '', rue: '', code_postal: '', ville: '', pays: 'FR', delai_paiement_jours: 30, delai_paiement_fin_mois: false })
   const [formEdit, setFormEdit] = useState({})
@@ -54,8 +60,23 @@ export default function Clients() {
   async function ouvrirClient(c) {
     const { data: p } = await supabase.from('projets').select('*').eq('client_id', c.id).is('deleted_at', null).order('created_at', { ascending: false })
     setProjets(p || [])
+    // Table absente tant que la migration n'est pas passée : liste vide.
+    const { data: b } = await supabase.from('batiments').select('*').eq('client_id', c.id).is('deleted_at', null).order('nom')
+    setBatiments(b || [])
+    setNouveauBat(null); setNouveauBatErreur('')
     setClientOuvert(c)
     setEditMode(false)
+  }
+
+  async function creerBatiment() {
+    const nom = (nouveauBat?.nom || '').trim()
+    if (!nom) { setNouveauBatErreur('Donne un nom au bâtiment.'); return }
+    if (batiments.some(b => b.nom.trim().toLowerCase() === nom.toLowerCase())) { setNouveauBatErreur('Ce client a déjà un bâtiment « ' + nom + ' ».'); return }
+    const { data, error } = await supabase.from('batiments')
+      .insert([{ client_id: clientOuvert.id, nom, adresse: (nouveauBat.adresse || '').trim() || null }]).select().single()
+    if (error) { setNouveauBatErreur('Bâtiment non créé : ' + error.message); return }
+    setBatiments(prev => [...prev, data].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')))
+    setNouveauBat(null); setNouveauBatErreur('')
   }
 
   async function creerClient() {
@@ -239,12 +260,43 @@ export default function Clients() {
               <h2 style={sectionTitle}>Projets ({projets.length})</h2>
               <button onClick={() => navigate('/projets')} style={quietLink}>+ Nouveau projet</button>
             </div>
-            <div style={{ borderTop: '1px solid ' + colors.line, marginTop: 12 }}>
-              {projets.length === 0 ? (
-                <div style={{ padding: '40px 0', textAlign: 'center', color: colors.inkFaint, fontSize: 13 }}>
-                  Aucun projet pour ce client
-                </div>
-              ) : projets.map(p => (
+            {/* Nouveau bâtiment pour ce client (voir Batiment.jsx) */}
+            {nouveauBat ? (
+              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap', marginTop: 12 }}>
+                <input autoFocus value={nouveauBat.nom} onChange={e => setNouveauBat(n => ({ ...n, nom: e.target.value }))} placeholder="Nom du bâtiment" style={{ ...inputUnderline, flex: '1 1 160px', width: 'auto' }} />
+                <input value={nouveauBat.adresse} onChange={e => setNouveauBat(n => ({ ...n, adresse: e.target.value }))} placeholder="Adresse (facultatif)" style={{ ...inputUnderline, flex: '2 1 220px', width: 'auto' }} />
+                <button onClick={creerBatiment} style={btnPrimarySmall}>Créer</button>
+                <button onClick={() => { setNouveauBat(null); setNouveauBatErreur('') }} style={btnGhostSmall}>Annuler</button>
+                {nouveauBatErreur && <div style={{ width: '100%', fontSize: 12, color: colors.danger }}>{nouveauBatErreur}</div>}
+              </div>
+            ) : (
+              <button onClick={() => setNouveauBat({ nom: '', adresse: '' })} style={{ ...quietLink, fontSize: 12, marginTop: 10 }}>+ Nouveau bâtiment</button>
+            )}
+            {projets.length === 0 && batiments.length === 0 ? (
+              <div style={{ borderTop: '1px solid ' + colors.line, marginTop: 12, padding: '40px 0', textAlign: 'center', color: colors.inkFaint, fontSize: 13 }}>
+                Aucun projet pour ce client
+              </div>
+            ) : [...batiments.map(b => ({ b, ps: projets.filter(p => p.batiment_id === b.id) })), { b: null, ps: projets.filter(p => !batiments.some(b => b.id === p.batiment_id)) }]
+              .filter(g => g.b || g.ps.length)
+              .map(({ b, ps }) => (
+                <div key={b ? b.id : 'sans'} style={{ marginTop: 22 }}>
+                  {/* En-tête de groupe : affiché seulement si le client a des bâtiments */}
+                  {batiments.length > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+                      <span style={{ ...eyebrow, margin: 0 }}>{b ? b.nom : 'Sans bâtiment'}</span>
+                      {b?.adresse && <span style={{ fontSize: 11.5, color: colors.inkFaint }}>{b.adresse}</span>}
+                      <span style={{ fontSize: 11.5, color: colors.inkFaint }}>
+                        {ps.length} projet{ps.length > 1 ? 's' : ''}
+                        {ps.length ? ' · ' + fmt(ps.filter(p => p.statut !== 'Perdu').reduce((s, p) => s + caProjet(p, p.montant_ht), 0)) : ''}
+                      </span>
+                      {b && <button onClick={() => navigate('/batiments/' + b.id)} style={{ ...quietLink, fontSize: 11.5, marginLeft: 'auto' }}>Fiche du bâtiment</button>}
+                    </div>
+                  )}
+                  <div style={{ borderTop: '1px solid ' + colors.line }}>
+                    {ps.length === 0 && (
+                      <div style={{ padding: '12px 0', color: colors.inkFaint, fontSize: 12.5, borderBottom: '1px solid ' + colors.line }}>Aucun projet rattaché pour l'instant.</div>
+                    )}
+                    {ps.map(p => (
                 <div key={p.id} onClick={() => navigate('/projets/' + p.id)}
                   style={{ padding: '14px 0', borderBottom: '1px solid ' + colors.line, display: 'flex', alignItems: 'center', gap: 16, cursor: 'pointer' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -255,14 +307,16 @@ export default function Clients() {
                     </div>
                   </div>
                   <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 14, fontVariantNumeric: 'tabular-nums', marginBottom: 4 }}>{fmt(totalVenteNetRemise(p, p.montant_ht))}</div>
+                    <div style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 14, fontVariantNumeric: 'tabular-nums', marginBottom: 4 }}>{fmt(caProjet(p, p.montant_ht))}</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: colors.inkMuted, justifyContent: 'flex-end' }}>
                       <span style={marker(statutProjetMarker[p.statut])} />{p.statut}
                     </div>
                   </div>
                 </div>
+                    ))}
+                  </div>
+                </div>
               ))}
-            </div>
           </div>
         </div>
       </div>

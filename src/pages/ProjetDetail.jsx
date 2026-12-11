@@ -29,6 +29,8 @@ import { SuiviAvenants } from '../components/SuiviAvenants'
 import { useLiensDocuments, lienDocument } from '../lib/documents'
 import { estAvoir, avoirsDeLaFacture, resteApresAvoirs, facturesImputables, imputerAvoirFrs, avoirsAMarquerPayes } from '../lib/avoirsFrs'
 import { blocageCommande, mentionStatutCommande } from '../lib/commandesFrs'
+import { SelecteurBatiment } from '../components/SelecteurBatiment'
+import { libelleBatiment } from '../lib/batiments'
 
 const TABS = [
   { id: 'infos', label: 'Infos' },
@@ -193,6 +195,10 @@ export default function ProjetDetail() {
   const [profilsParEmail, setProfilsParEmail] = useState(new Map())
   const [fournisseurs, setFournisseurs] = useState([])
   const [clientsListe, setClientsListe] = useState([]) // pour le sélecteur "Client" du formulaire Infos — voir saveInfos
+  // Bâtiments (sql/batiments_migration.sql, lib/batiments.js) : celui du
+  // projet s'affiche dans l'en-tête et les infos, et se choisit dans
+  // « Modifier » parmi ceux du client.
+  const [batimentsListe, setBatimentsListe] = useState([])
   // Contacts du client choisi, pour le sélecteur "Contact" du formulaire
   // Infos (voir fetchContactsEdit/saveInfos) — demandé par Louis, nov.
   // 2026 : un client type ESA a plusieurs personnes côté commercial, le
@@ -1706,6 +1712,8 @@ export default function ProjetDetail() {
     setProjet(p)
     setFournisseurs(f || [])
     setClientsListe(cl || [])
+    // À part : la table n'existe pas tant que la migration n'est pas passée.
+    supabase.from('batiments').select('*').is('deleted_at', null).order('nom').then(({ data }) => setBatimentsListe(data || []))
     setCommandes(cmd || [])
     setFacturesFrs(ffrs || [])
     setFacturesCli(fcli || [])
@@ -1977,6 +1985,9 @@ export default function ProjetDetail() {
       // for type uuid" — null veut dire "pas de contact spécifique,
       // retombe sur le contact principal du client".
       contact_id: formInfos.contact_id || null,
+      // Présent seulement si la colonne existe (voir l'ouverture du
+      // formulaire) ; '' → null comme pour client_id.
+      ...('batiment_id' in formInfos ? { batiment_id: formInfos.batiment_id || null } : {}),
       date_debut: formInfos.date_debut || null,
       date_fin_prevue: formInfos.date_fin_prevue || null,
     }
@@ -2019,6 +2030,7 @@ export default function ProjetDetail() {
         nom: nomCopie,
         client_id: projet.client_id || null,
         contact_id: projet.contact_id || null,
+        ...(projet.batiment_id ? { batiment_id: projet.batiment_id } : {}),
         statut: 'Brouillon',
         date_debut: null,
         date_fin_prevue: null,
@@ -3063,6 +3075,7 @@ export default function ProjetDetail() {
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: colors.inkFaint }}>Chargement...</div>
   if (!projet) return <div style={{ padding: 40, textAlign: 'center', color: colors.danger }}>Projet introuvable</div>
+  const batimentProjet = batimentsListe.find(b => b.id === projet.batiment_id) || null
 
   const lots = lignes.filter(l => l.type === 'lot')
   const lignesParLot = lignes.reduce((acc, l) => {
@@ -3119,6 +3132,9 @@ export default function ProjetDetail() {
             <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: colors.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{projet.nom}</h1>
             <div style={{ fontSize: 12, color: colors.inkFaint, marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {projet.clients?.nom || ''}
+              {batimentProjet && (
+                <> · <span onClick={() => navigate('/batiments/' + batimentProjet.id)} title={libelleBatiment(batimentProjet)} style={{ cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}>{batimentProjet.nom}</span></>
+              )}
               {projet.date_debut ? ' · ' + fmtDate(projet.date_debut) + (projet.date_fin_prevue ? ' → ' + fmtDate(projet.date_fin_prevue) : '') : ''}
             </div>
           </div>
@@ -3305,7 +3321,7 @@ export default function ProjetDetail() {
               <div style={{ padding: '16px 20px', borderBottom: '1px solid ' + colors.line, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={sectionTitle}>Informations du projet</div>
                 {!editInfos && (
-                  <button onClick={() => { setEditInfos(true); setInfosError(''); setFormInfos({ nom: projet.nom, client_id: projet.client_id || '', contact_id: projet.contact_id || '', statut: projet.statut, surface: projet.surface || '', adresse_chantier: projet.adresse_chantier || '', date_debut: projet.date_debut || '', date_fin_prevue: projet.date_fin_prevue || '', notes: projet.notes || '', acces_livraison: projet.acces_livraison || '', taux_tva: projet.taux_tva ?? 20, numero_bon_commande_client: projet.numero_bon_commande_client || '' }); fetchContactsEdit(projet.client_id) }}
+                  <button onClick={() => { setEditInfos(true); setInfosError(''); setFormInfos({ nom: projet.nom, client_id: projet.client_id || '', contact_id: projet.contact_id || '', ...('batiment_id' in projet ? { batiment_id: projet.batiment_id || '' } : {}), statut: projet.statut, surface: projet.surface || '', adresse_chantier: projet.adresse_chantier || '', date_debut: projet.date_debut || '', date_fin_prevue: projet.date_fin_prevue || '', notes: projet.notes || '', acces_livraison: projet.acces_livraison || '', taux_tva: projet.taux_tva ?? 20, numero_bon_commande_client: projet.numero_bon_commande_client || '' }); fetchContactsEdit(projet.client_id) }}
                     style={quietLink}>Modifier</button>
                 )}
               </div>
@@ -3536,7 +3552,7 @@ export default function ProjetDetail() {
                     </div>
                     <div style={{ gridColumn: '1 / -1' }}>
                       <label style={fieldLabel}>Client</label>
-                      <select value={formInfos.client_id || ''} onChange={e => { setFormInfos(p => ({ ...p, client_id: e.target.value, contact_id: '' })); fetchContactsEdit(e.target.value) }}
+                      <select value={formInfos.client_id || ''} onChange={e => { setFormInfos(p => ({ ...p, client_id: e.target.value, contact_id: '', ...('batiment_id' in p ? { batiment_id: '' } : {}) })); fetchContactsEdit(e.target.value) }}
                         style={{ ...inputUnderline, cursor: 'pointer' }}>
                         <option value=''>—</option>
                         {clientsListe.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
@@ -3557,6 +3573,18 @@ export default function ProjetDetail() {
                           <option value=''>— Contact principal du client —</option>
                           {contactsEditClient.map(c => <option key={c.id} value={c.id}>{c.type}{c.nom ? ' — ' + c.nom : ''}</option>)}
                         </select>
+                      </div>
+                    )}
+                    {/* Bâtiment du client (lib/batiments.js). Choisir un
+                        bâtiment avec adresse remplit l'adresse de chantier
+                        si elle est vide. */}
+                    {'batiment_id' in formInfos && formInfos.client_id && (
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <label style={fieldLabel}>Bâtiment</label>
+                        <SelecteurBatiment batiments={batimentsListe} clientId={formInfos.client_id} value={formInfos.batiment_id}
+                          onChange={(batiment_id, b) => setFormInfos(p => ({ ...p, batiment_id, adresse_chantier: p.adresse_chantier || b?.adresse || '' }))}
+                          onCree={b => setBatimentsListe(prev => [...prev, b])}
+                          inputStyle={inputUnderline} />
                       </div>
                     )}
                     <div>
@@ -3620,6 +3648,9 @@ export default function ProjetDetail() {
                   <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '14px 32px' }}>
                     {[
                       ['Client', projet.clients?.nom],
+                      ['Bâtiment', batimentProjet ? (
+                        <button onClick={() => navigate('/batiments/' + batimentProjet.id)} style={{ ...quietLink, fontSize: 14, fontWeight: 500, color: colors.ink }}>{libelleBatiment(batimentProjet)}</button>
+                      ) : null],
                       // N'apparaît que si un contact précis est rattaché à
                       // ce projet (voir "Modifier" ci-dessus) — sinon le
                       // projet retombe sur le contact principal du client,

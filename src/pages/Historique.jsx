@@ -10,6 +10,7 @@ import { colors, fonts, eyebrow, marker } from '../lib/theme'
 
 const TABLE_LABELS = {
   projets: 'Projet',
+  batiments: 'Bâtiment',
   projet_lignes: 'Ligne de projet',
   commandes: 'Commande',
   factures_frs: 'Facture fournisseur',

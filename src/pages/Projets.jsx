@@ -6,6 +6,7 @@ import { fmtEUR as fmt, ligneCompteDansTotal, calculerMarge, totalVenteNetRemise
 import { caProjet, estSigne } from '../lib/avenants'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
 import { IconClient, IconFournisseur, IconCommande } from '../components/Icons'
+import { SelecteurBatiment } from '../components/SelecteurBatiment'
 
 // Raccourcis de filtrage courants pour le widget "Vue globale des projets"
 // (voir plus bas) — l'utilisateur peut aussi cocher/décocher chaque statut
@@ -79,6 +80,11 @@ export default function Projets() {
   // "personne responsable" qui existe dans le modèle, pas de champ dédié
   // séparé du créateur à ce jour.
   const [filtreCreateur, setFiltreCreateur] = useState('Tous')
+  // Bâtiments (sql/batiments_migration.sql, lib/batiments.js) : regroupent
+  // les projets d'un même client par immeuble/site. Filtre : 'Tous', l'id
+  // d'un bâtiment, ou 'aucun' (projets pas encore rattachés).
+  const [batiments, setBatiments] = useState([])
+  const [filtreBatiment, setFiltreBatiment] = useState('Tous')
   // 'date' garde l'ordre naturel de fetchAll (created_at décroissant) ;
   // 'statut' regroupe les projets par étape du cycle de vie (voir STATUTS
   // plus haut, qui donne déjà l'ordre du workflow) — pratique pour voir
@@ -111,7 +117,7 @@ export default function Projets() {
   // calculés une fois au chargement de la liste — voir fetchAll. Objets
   // {projet_id: montant}.
   const [facturation, setFacturation] = useState({ venteParProjet: {}, achatParProjet: {}, factClientParProjet: {}, factFournisseurParProjet: {}, commandeParProjet: {} })
-  const [form, setForm] = useState({ nom: '', client_id: '', contact_id: '', statut: 'Brouillon', taux_tva: 20, date_debut: '', date_fin_prevue: '', notes: '' })
+  const [form, setForm] = useState({ nom: '', client_id: '', contact_id: '', batiment_id: '', statut: 'Brouillon', taux_tva: 20, date_debut: '', date_fin_prevue: '', notes: '' })
   const [error, setError] = useState('')
   const [savingProjet, setSavingProjet] = useState(false) // garde-fou anti double-clic
   // Raccourci "Clôturer" depuis la liste (demandé par Louis, nov. 2026) —
@@ -159,6 +165,10 @@ export default function Projets() {
       supabase.from('commandes').select('projet_id, montant_ht, statut').is('deleted_at', null),
       supabase.from('client_contacts').select('id, client_id, type, nom').is('deleted_at', null).order('created_at'),
     ])
+    // Chargés à part : tant que sql/batiments_migration.sql n'est pas
+    // passée, la table n'existe pas et la page doit fonctionner sans.
+    const { data: bats } = await supabase.from('batiments').select('*').is('deleted_at', null).order('nom')
+    setBatiments(bats || [])
     setProjets(p || [])
     setClients(c || [])
     setClientContacts(cc || [])
@@ -205,6 +215,10 @@ export default function Projets() {
       nom: form.nom.trim(),
       client_id: form.client_id || null,
       contact_id: form.contact_id || null,
+      // Colonnes ajoutées seulement si un bâtiment est choisi : la création
+      // reste possible avant sql/batiments_migration.sql. L'adresse du
+      // bâtiment devient l'adresse de chantier du projet.
+      ...(form.batiment_id ? { batiment_id: form.batiment_id, adresse_chantier: batiments.find(b => b.id === form.batiment_id)?.adresse || null } : {}),
       statut: form.statut,
       taux_tva: form.taux_tva ?? 20,
       date_debut: form.date_debut || null,
@@ -217,7 +231,7 @@ export default function Projets() {
     // Remis à la même valeur que l'état initial ('Brouillon') — avant, ce
     // reset mettait 'En cours', donc un 2e projet créé juste après le 1er
     // démarrait silencieusement avec le mauvais statut par défaut.
-    setForm({ nom: '', client_id: '', contact_id: '', statut: 'Brouillon', taux_tva: 20, date_debut: '', date_fin_prevue: '', notes: '' })
+    setForm({ nom: '', client_id: '', contact_id: '', batiment_id: '', statut: 'Brouillon', taux_tva: 20, date_debut: '', date_fin_prevue: '', notes: '' })
     setSavingProjet(false)
     navigate('/projets/' + data.id)
   }
@@ -379,8 +393,10 @@ export default function Projets() {
   const createurs = Array.from(new Set(projets.map(p => p.created_by_email).filter(Boolean)))
     .sort((a, b) => a.split('@')[0].localeCompare(b.split('@')[0]))
 
+  const batimentDe = p => batiments.find(b => b.id === p.batiment_id) || null
   const filtered = projets.filter(p => {
     const matchSearch = p.nom?.toLowerCase().includes(search.toLowerCase()) || p.clients?.nom?.toLowerCase().includes(search.toLowerCase())
+      || (batimentDe(p)?.nom || '').toLowerCase().includes(search.toLowerCase()) || (batimentDe(p)?.adresse || '').toLowerCase().includes(search.toLowerCase())
     // Les statuts cochés/décochés dans "Vue globale des projets" (voir
     // filtreStatutsGlobal, toggleStatutGlobal) ne servent plus seulement
     // à calculer les chiffres du widget : décocher un statut là-haut
@@ -392,7 +408,8 @@ export default function Projets() {
       ? filtreStatutsGlobal.has(p.statut) && (!masquerClotures || p.statut !== 'Clôturé') && (!masquerPerdus || p.statut !== 'Perdu')
       : p.statut === filtreStatut
     const matchCreateur = filtreCreateur === 'Tous' || p.created_by_email === filtreCreateur
-    return matchSearch && matchStatut && matchCreateur
+    const matchBatiment = filtreBatiment === 'Tous' || (filtreBatiment === 'aucun' ? !p.batiment_id : p.batiment_id === filtreBatiment)
+    return matchSearch && matchStatut && matchCreateur && matchBatiment
   })
   // .filter() renvoie déjà un nouveau tableau — .sort() en place ici ne
   // touche pas `projets` (l'ordre par date reste intact au prochain fetch).
@@ -407,6 +424,25 @@ export default function Projets() {
     // Les projets sans créateur connu (créés avant projet_createur_migration.sql,
     // voir ProjetDetail.jsx) partent en fin de liste plutôt qu'en tête.
     filtered.sort((a, b) => (a.created_by_email || '￿').localeCompare(b.created_by_email || '￿'))
+  } else if (tri === 'batiment') {
+    // Par client, puis par bâtiment ; les projets sans bâtiment ferment la
+    // liste de leur client, les projets sans client toute la liste.
+    const cle = p => [(p.clients?.nom || '￿').toLowerCase(), (batimentDe(p)?.nom || '￿').toLowerCase()]
+    filtered.sort((a, b) => {
+      const [ca, ba] = cle(a), [cb, bb] = cle(b)
+      return ca.localeCompare(cb, 'fr') || ba.localeCompare(bb, 'fr')
+    })
+  }
+  // En-tête d'un groupe « bâtiment » : nombre de projets et montants du
+  // groupe tel qu'affiché (mêmes filtres que la liste).
+  const cleGroupeBatiment = p => (p.client_id || '') + '|' + (p.batiment_id || '')
+  const totauxGroupeBatiment = cle => {
+    const ps = filtered.filter(p => cleGroupeBatiment(p) === cle && p.statut !== 'Perdu')
+    return {
+      nb: filtered.filter(p => cleGroupeBatiment(p) === cle).length,
+      signe: ps.filter(p => estSigne(p.statut)).reduce((s, p) => s + caProjet(p, p.montant_ht || facturation.venteParProjet[p.id] || 0), 0),
+      enDevis: ps.filter(p => !estSigne(p.statut)).reduce((s, p) => s + caProjet(p, p.montant_ht || facturation.venteParProjet[p.id] || 0), 0),
+    }
   }
 
   return (
@@ -553,7 +589,18 @@ export default function Projets() {
           <option value="date">Trier par date</option>
           <option value="statut">Trier par statut</option>
           <option value="createur">Trier par gérant</option>
+          <option value="batiment">Regrouper par bâtiment</option>
         </select>
+        {batiments.length > 0 && (
+          <select value={filtreBatiment} onChange={e => setFiltreBatiment(e.target.value)}
+            style={{ ...inputUnderline, flex: 1, cursor: 'pointer' }}>
+            <option value="Tous">Tous les bâtiments</option>
+            <option value="aucun">Sans bâtiment</option>
+            {[...batiments].sort((a, b) => ((clients.find(c => c.id === a.client_id)?.nom || '') + a.nom).localeCompare((clients.find(c => c.id === b.client_id)?.nom || '') + b.nom, 'fr')).map(b => (
+              <option key={b.id} value={b.id}>{(clients.find(c => c.id === b.client_id)?.nom || '') + ' · ' + b.nom}</option>
+            ))}
+          </select>
+        )}
         {filtreStatut === 'Tous' && (
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: colors.inkMuted, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
             <input type="checkbox" checked={masquerClotures} onChange={e => setMasquerClotures(e.target.checked)} />
@@ -596,7 +643,7 @@ export default function Projets() {
               style={{ ...inputUnderline, marginBottom: 18 }} />
 
             <label style={label}>Client</label>
-            <select value={form.client_id} onChange={e => setForm(p => ({ ...p, client_id: e.target.value, contact_id: '' }))}
+            <select value={form.client_id} onChange={e => setForm(p => ({ ...p, client_id: e.target.value, contact_id: '', batiment_id: '' }))}
               style={{ ...inputUnderline, marginBottom: 18, cursor: 'pointer' }}>
               <option value=''>— Aucun —</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
@@ -618,6 +665,18 @@ export default function Projets() {
                     <option key={c.id} value={c.id}>{c.type}{c.nom ? ' — ' + c.nom : ''}</option>
                   ))}
                 </select>
+              </>
+            )}
+
+            {/* Bâtiment du client (voir lib/batiments.js) — n'apparaît
+                qu'une fois le client choisi. */}
+            {form.client_id && (
+              <>
+                <label style={label}>Bâtiment</label>
+                <SelecteurBatiment batiments={batiments} clientId={form.client_id} value={form.batiment_id}
+                  onChange={batiment_id => setForm(p => ({ ...p, batiment_id }))}
+                  onCree={b => setBatiments(prev => [...prev, b])}
+                  inputStyle={inputUnderline} style={{ marginBottom: 18 }} />
               </>
             )}
 
@@ -676,6 +735,7 @@ export default function Projets() {
               // la liste.
               const nouveauGroupe = (tri === 'statut' && (i === 0 || filtered[i - 1].statut !== p.statut))
                 || (tri === 'createur' && (i === 0 || filtered[i - 1].created_by_email !== p.created_by_email))
+                || (tri === 'batiment' && (i === 0 || cleGroupeBatiment(filtered[i - 1]) !== cleGroupeBatiment(p)))
 
               // Barres "% facturé" — voir BarreFacturation plus haut. Même
               // garde-fou que l'onglet Rentabilité : avant "En cours", un
@@ -704,7 +764,23 @@ export default function Projets() {
                     <div style={{ ...eyebrow, display: 'flex', alignItems: 'center', gap: 8, margin: i === 0 ? '0 0 8px' : '28px 0 8px' }}>
                       {tri === 'createur'
                         ? (p.created_by_email || 'Gérant inconnu')
-                        : <><span style={marker(statutProjetMarker[p.statut])} />{p.statut}</>}
+                        : tri === 'batiment'
+                          ? (() => {
+                            const t = totauxGroupeBatiment(cleGroupeBatiment(p))
+                            const b = batimentDe(p)
+                            return (
+                              <span style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', width: '100%' }}>
+                                <span>{(p.clients?.nom || 'Sans client') + ' · ' + (b ? b.nom : 'Sans bâtiment')}</span>
+                                <span style={{ textTransform: 'none', letterSpacing: 0, color: colors.inkFaint, fontWeight: 400 }}>
+                                  {t.nb} projet{t.nb > 1 ? 's' : ''}{t.signe ? ' · signé ' + fmt(t.signe) : ''}{t.enDevis ? ' · en devis ' + fmt(t.enDevis) : ''}
+                                </span>
+                                {b && (
+                                  <button onClick={() => navigate('/batiments/' + b.id)} style={{ ...quietLink, fontSize: 11, textTransform: 'none', letterSpacing: 0, marginLeft: 'auto' }}>Fiche du bâtiment</button>
+                                )}
+                              </span>
+                            )
+                          })()
+                          : <><span style={marker(statutProjetMarker[p.statut])} />{p.statut}</>}
                     </div>
                   )}
                   <div onClick={() => navigate('/projets/' + p.id)}
@@ -727,6 +803,7 @@ export default function Projets() {
                       </div>
                       <div style={{ fontSize: 12, color: colors.inkMuted, marginTop: 3 }}>
                         {p.clients?.nom || 'Sans client'}
+                        {batimentDe(p) && tri !== 'batiment' ? ' · ' + batimentDe(p).nom : ''}
                         {p.date_debut ? ' · ' + new Date(p.date_debut).toLocaleDateString('fr-FR') : ''}
                         {p.date_fin_prevue ? ' → ' + new Date(p.date_fin_prevue).toLocaleDateString('fr-FR') : ''}
                       </div>
