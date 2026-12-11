@@ -36,6 +36,11 @@ export default function Batiment() {
   const [erreur, setErreur] = useState('')
   const [edition, setEdition] = useState(null) // { nom, adresse, notes }
   const [aRattacher, setARattacher] = useState('')
+  // Création d'un projet directement dans ce bâtiment (client, bâtiment et
+  // adresse de chantier repris du bâtiment) — même point de départ qu'à la
+  // création depuis la liste des projets (Projets.jsx) : un brouillon.
+  const [nouveauProjet, setNouveauProjet] = useState(null) // { nom }
+  const [creationBusy, setCreationBusy] = useState(false)
 
   useEffect(() => { charger() }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -70,6 +75,25 @@ export default function Batiment() {
     if (error) { setErreur('Non enregistré : ' + error.message); return }
     setEdition(null)
     charger()
+  }
+
+  async function creerProjet() {
+    const nom = (nouveauProjet?.nom || '').trim()
+    if (!nom) { setErreur('Donne un nom au projet.'); return }
+    if (creationBusy) return
+    setCreationBusy(true); setErreur('')
+    const { data, error } = await supabase.from('projets').insert([{
+      nom,
+      client_id: batiment.client_id,
+      batiment_id: id,
+      adresse_chantier: batiment.adresse || null,
+      statut: 'Brouillon',
+      taux_tva: 20,
+      montant_ht: 0,
+    }]).select().single()
+    setCreationBusy(false)
+    if (error) { setErreur('Projet non créé : ' + error.message); return }
+    navigate('/projets/' + data.id)
   }
 
   async function rattacher() {
@@ -170,6 +194,10 @@ export default function Batiment() {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <h2 style={sectionTitle}>Projets ({projets.length})</h2>
+        <div style={{ display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap' }}>
+        {!nouveauProjet && (
+          <button onClick={() => { setNouveauProjet({ nom: '' }); setErreur('') }} style={btnPrimary}>+ Nouveau projet</button>
+        )}
         {projetsClient.length > 0 && (
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <select value={aRattacher} onChange={e => setARattacher(e.target.value)} style={{ ...inputUnderline, width: 'auto', minWidth: 220, cursor: 'pointer' }}>
@@ -179,7 +207,26 @@ export default function Batiment() {
             <button onClick={rattacher} disabled={!aRattacher} style={{ ...quietLink, opacity: aRattacher ? 1 : 0.4 }}>Rattacher</button>
           </div>
         )}
+        </div>
       </div>
+
+      {nouveauProjet && (
+        <div style={{ border: '1px solid ' + colors.line, padding: 16, marginTop: 14, display: 'flex', gap: 14, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 280px' }}>
+            <label style={fieldLabel}>Nom du nouveau projet</label>
+            <input autoFocus value={nouveauProjet.nom} onChange={e => setNouveauProjet({ nom: e.target.value })}
+              onKeyDown={e => { if (e.key === 'Enter') creerProjet() }}
+              placeholder="Ex : Remplacement des stores R+2" style={inputUnderline} />
+          </div>
+          <div style={{ fontSize: 11.5, color: colors.inkFaint, flex: '1 1 220px' }}>
+            Client {batiment.clients?.nom || ''}, bâtiment {batiment.nom}{batiment.adresse ? ', adresse ' + batiment.adresse : ''} — tu complètes le reste dans la fiche du projet.
+          </div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button onClick={() => { setNouveauProjet(null); setErreur('') }} style={btnGhost}>Annuler</button>
+            <button onClick={creerProjet} disabled={creationBusy} style={{ ...btnPrimary, opacity: creationBusy ? 0.6 : 1 }}>{creationBusy ? 'Création...' : 'Créer le projet'}</button>
+          </div>
+        </div>
+      )}
 
       <div style={{ overflowX: 'auto', marginTop: 12 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: 720 }}>
