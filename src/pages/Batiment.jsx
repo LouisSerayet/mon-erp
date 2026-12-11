@@ -101,14 +101,14 @@ export default function Batiment() {
     }
     const { error } = await supabase.from('batiments').update({ deleted_at: new Date().toISOString() }).eq('id', id)
     if (error) { setErreur(error.message); return }
-    navigate('/projets')
+    navigate('/batiments')
   }
 
   const page = { padding: isMobile ? '28px 18px 60px' : '48px 40px 80px', fontFamily: fonts.display, color: colors.ink, maxWidth: 1180, margin: '0 auto' }
   if (loading) return <div style={{ ...page, textAlign: 'center', color: colors.inkFaint }}>Chargement...</div>
   if (!batiment) return (
     <div style={page}>
-      <button onClick={() => navigate('/projets')} style={quietLink}>← Projets</button>
+      <button onClick={() => navigate('/batiments')} style={quietLink}>← Bâtiments</button>
       <p style={{ color: colors.danger, marginTop: 20 }}>{erreur}</p>
     </div>
   )
@@ -127,7 +127,7 @@ export default function Batiment() {
 
   return (
     <div style={page}>
-      <button onClick={() => navigate('/projets')} style={{ ...quietLink, marginBottom: 28 }}>← Projets</button>
+      <button onClick={() => navigate('/batiments')} style={{ ...quietLink, marginBottom: 28 }}>← Bâtiments</button>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginBottom: 32 }}>
         <div style={{ minWidth: 0 }}>

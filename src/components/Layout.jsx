@@ -15,6 +15,7 @@ import { colors, fonts, quietLink } from '../lib/theme'
 // correspondant).
 const nav = [
   { to: '/projets', label: 'Projets', icon: '📋' },
+  { to: '/batiments', label: 'Bâtiments', icon: '🏙' },
   { to: '/financier', label: 'Financier', icon: '💰' },
   { section: 'Comptes' },
   { to: '/clients', label: 'Clients', icon: '👤' },
