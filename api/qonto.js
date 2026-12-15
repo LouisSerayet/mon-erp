@@ -30,16 +30,22 @@ export default async function handler(req, res) {
   // utilisateur connecté à l'ERP pourrait interroger n'importe quel
   // endpoint Qonto en lecture (soldes détaillés, bénéficiaires, cartes...)
   // bien au-delà de ce que l'interface propose.
-  const ENDPOINTS_AUTORISES = [/^organizations\/me$/, /^transactions(\?.*)?$/]
+  // `organization` (sans slug) remplace `organizations/{slug}` : Qonto
+  // retire /v1 et /v2/organizations/{slug} le 1er février 2027 (410 Gone).
+  const ENDPOINTS_AUTORISES = [/^organization$/, /^transactions(\?.*)?$/]
   if (!ENDPOINTS_AUTORISES.some(re => re.test(endpoint))) {
     return res.status(403).json({ error: 'Endpoint Qonto non autorisé' })
   }
 
-  // Essayer v2 puis v1
-  const urls = [
-    `https://thirdparty.qonto.com/v2/${endpoint}`,
-    `https://thirdparty.qonto.com/v1/${endpoint}`,
-  ]
+  // Essayer v2 puis v1 — sauf pour `organization`, qui n'existe qu'en v2 :
+  // le repli v1 renverrait un 404 qui masquerait la vraie erreur v2
+  // (identifiants expirés, etc.).
+  const urls = endpoint === 'organization'
+    ? [`https://thirdparty.qonto.com/v2/${endpoint}`]
+    : [
+        `https://thirdparty.qonto.com/v2/${endpoint}`,
+        `https://thirdparty.qonto.com/v1/${endpoint}`,
+      ]
 
   // On garde la dernière réponse en échec (statut + corps) pour pouvoir la
   // renvoyer telle quelle si les deux versions échouent — sinon un vrai

@@ -24,8 +24,11 @@ export async function qontoFetch(endpoint) {
   return res.json()
 }
 
+// GET /v2/organization : l'organisation est déduite de la clé API. Remplace
+// organizations/me (= /v1|v2/organizations/{slug}), retiré par Qonto le
+// 1er février 2027 ; même réponse { organization: { slug, bank_accounts… } }.
 export async function getOrganization() {
-  const data = await qontoFetch('organizations/me')
+  const data = await qontoFetch('organization')
   return data.organization
 }
 
