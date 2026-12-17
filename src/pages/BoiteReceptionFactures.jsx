@@ -12,6 +12,7 @@ import { SaisieMontantTva } from '../components/SaisieMontantTva'
 import { origineProbable, imputerAvoirFrs } from '../lib/avoirsFrs'
 import { useLiensDocuments } from '../lib/documents'
 import { blocageCommande, mentionStatutCommande } from '../lib/commandesFrs'
+import { extraireDateFacture, extraireDateEcheance } from '../../api/_datesFacture.js'
 
 // Boîte de réception des factures fournisseurs reçues par email — voir
 // sql/factures_frs_a_traiter_migration.sql et api/import-factures-frs.js
@@ -139,7 +140,15 @@ export default function BoiteReceptionFactures() {
       supabase.from('factures_frs').select('*').is('deleted_at', null),
       supabase.from('depenses_generales').select('id, numero, libelle, montant_ht, date_facture').is('deleted_at', null),
     ])
-    setBoite(items || [])
+    // Dates relues ici à partir du texte du PDF quand l'import ne les avait
+    // pas trouvées (factures reçues avant la nouvelle lecture des dates,
+    // voir api/_datesFacture.js) — même lecture que l'import.
+    const itemsDates = (items || []).map(item => {
+      if (!item.texte_extrait || (item.date_facture_detectee && item.date_echeance_detectee)) return item
+      const dateFacture = item.date_facture_detectee || extraireDateFacture(item.texte_extrait)
+      return { ...item, date_facture_detectee: dateFacture, date_echeance_detectee: item.date_echeance_detectee || extraireDateEcheance(item.texte_extrait, dateFacture) }
+    })
+    setBoite(itemsDates)
     setFournisseurs(frs || [])
     setCommandes(cmds || [])
     setProjets(prjs || [])
@@ -150,7 +159,7 @@ export default function BoiteReceptionFactures() {
     // cours sur un item déjà présent (recharge après "Vérifier").
     setForms(prev => {
       const next = { ...prev }
-      for (const item of (items || [])) {
+      for (const item of itemsDates) {
         if (next[item.id]) continue
         // Échéance : on respecte celle lue directement sur le PDF
         // (date_echeance_detectee) quand il y en a une ; sinon, dès qu'on a
@@ -278,6 +287,13 @@ export default function BoiteReceptionFactures() {
     if (!f.fournisseur_id) { alert('Sélectionne le fournisseur.'); return }
     if (!f.projet_id) { alert('Sélectionne le projet concerné.'); return }
     if (!f.numero?.trim()) { alert('Le numéro de facture est obligatoire.'); return }
+    // Les deux dates sont obligatoires (demandé par Louis, déc. 2026) : sans
+    // elles, la facture n'apparaît ni dans les échéances à payer ni dans les
+    // retards. Elles sont normalement pré-remplies depuis le PDF.
+    if (!f.date_facture || !f.date_echeance) {
+      alert('Renseigne ' + (!f.date_facture && !f.date_echeance ? 'la date de facture et la date d\'échéance' : !f.date_facture ? 'la date de facture' : 'la date d\'échéance') + ' (elles figurent sur le PDF à droite).')
+      return
+    }
     // Facture rattachée à une commande : la commande doit être validée
     // (lib/commandesFrs.js). La facture reste dans la boîte en attendant.
     const blocage = blocageCommande(commandes.find(c => c.id === f.commande_id))
@@ -645,13 +661,15 @@ export default function BoiteReceptionFactures() {
                           onChangeMontant={v => editForm(item.id, 'montant_ht', v)}
                           onChangeTaux={v => editForm(item.id, 'taux_tva', v)} />
                       </div>
+                      {/* Obligatoires pour valider (voir valider) : soulignées en
+                          rouge tant qu'elles sont vides. */}
                       <div>
-                        <label style={fieldLabel}>Date facture</label>
-                        <input type="date" value={f.date_facture || ''} onChange={e => editForm(item.id, 'date_facture', e.target.value)} style={inputUnderline} />
+                        <label style={{ ...fieldLabel, color: f.date_facture ? fieldLabel.color : colors.danger }}>Date facture *</label>
+                        <input type="date" value={f.date_facture || ''} onChange={e => editForm(item.id, 'date_facture', e.target.value)} style={{ ...inputUnderline, borderBottomColor: f.date_facture ? colors.line : colors.danger }} />
                       </div>
                       <div>
-                        <label style={fieldLabel}>Échéance</label>
-                        <input type="date" value={f.date_echeance || ''} onChange={e => editForm(item.id, 'date_echeance', e.target.value)} style={inputUnderline} />
+                        <label style={{ ...fieldLabel, color: f.date_echeance ? fieldLabel.color : colors.danger }}>Échéance *</label>
+                        <input type="date" value={f.date_echeance || ''} onChange={e => editForm(item.id, 'date_echeance', e.target.value)} style={{ ...inputUnderline, borderBottomColor: f.date_echeance ? colors.line : colors.danger }} />
                       </div>
                       <div>
                         <label style={fieldLabel}>Statut</label>

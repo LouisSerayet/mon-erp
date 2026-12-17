@@ -2617,6 +2617,9 @@ export default function ProjetDetail() {
     if (savingFactureFrs) return
     setError('')
     if (!formFfrs.numero.trim()) { setError('Le numéro est obligatoire.'); return }
+    // Date de facture et échéance obligatoires (demandé par Louis, déc.
+    // 2026) — même règle que la Boîte de réception.
+    if (!formFfrs.date_facture || !formFfrs.date_echeance) { setError(!formFfrs.date_facture ? 'La date de facture est obligatoire.' : 'La date d\'échéance est obligatoire.'); return }
     // PDF obligatoire : sans le document (devis ou facture) joint, aucune
     // trace de la dépense n'existe en dehors de l'ERP — voir aussi
     // ajouterCommande, même exigence côté commandes fournisseurs.
@@ -3002,6 +3005,11 @@ export default function ProjetDetail() {
     if (!changes) return
     // Rattachement à une autre commande : elle doit être validée
     // (lib/commandesFrs.js), comme à la création.
+    // On ne peut pas vider la date de facture ni l'échéance d'une facture.
+    if ((changes.date_facture !== undefined && !changes.date_facture) || (changes.date_echeance !== undefined && !changes.date_echeance)) {
+      alert('La date de facture et la date d\'échéance sont obligatoires.')
+      return
+    }
     if (changes.commande_id && changes.commande_id !== facture.commande_id) {
       const blocage = blocageCommande(commandes.find(c => c.id === changes.commande_id))
       if (blocage) { alert(blocage); return }
@@ -5155,10 +5163,10 @@ export default function ProjetDetail() {
                     <SaisieMontantTva montantHt={formFfrs.montant_ht} tauxTva={formFfrs.taux_tva}
                       onChangeMontant={v => setFormFfrs(p => ({ ...p, montant_ht: v }))}
                       onChangeTaux={v => setFormFfrs(p => ({ ...p, taux_tva: v }))} style={{ paddingTop: 7 }} /></div>
-                  <div><label style={fieldLabel}>Date facture</label>
+                  <div><label style={fieldLabel}>Date facture *</label>
                     <input type="date" value={formFfrs.date_facture} onChange={e => { const date_facture = e.target.value; setFormFfrs(p => ({ ...p, date_facture, date_echeance: echeanceFfrsVerrouillee ? echeanceFfrsAuto(date_facture, p.fournisseur_id) : p.date_echeance })) }}
                       style={inputUnderline} /></div>
-                  <div><label style={fieldLabel}>Date échéance {echeanceFfrsVerrouillee && <span style={{ color: colors.inkFaint, fontWeight: 400, textTransform: 'none' }}>(auto)</span>}</label>
+                  <div><label style={fieldLabel}>Date échéance * {echeanceFfrsVerrouillee && <span style={{ color: colors.inkFaint, fontWeight: 400, textTransform: 'none' }}>(auto)</span>}</label>
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                       <input type="date" value={formFfrs.date_echeance} disabled={echeanceFfrsVerrouillee} onChange={e => setFormFfrs(p => ({ ...p, date_echeance: e.target.value }))}
                         style={{ ...inputUnderline, flex: 1, color: echeanceFfrsVerrouillee ? colors.inkMuted : colors.ink }} />
