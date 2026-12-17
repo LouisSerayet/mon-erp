@@ -14,6 +14,7 @@ import { colors, fonts, quietLink } from '../lib/theme'
 // donc ici, les widgets du Dashboard y mènent aussi (sur l'onglet
 // correspondant).
 const nav = [
+  { to: '/opportunites', label: 'Opportunités', icon: '💡' },
   { to: '/projets', label: 'Projets', icon: '📋' },
   { to: '/batiments', label: 'Bâtiments', icon: '🏙' },
   { to: '/financier', label: 'Financier', icon: '💰' },

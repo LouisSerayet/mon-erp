@@ -16,6 +16,7 @@ const Projets = lazy(() => import('./pages/Projets'))
 const ProjetDetail = lazy(() => import('./pages/ProjetDetail'))
 const Batiment = lazy(() => import('./pages/Batiment'))
 const Batiments = lazy(() => import('./pages/Batiments'))
+const Opportunites = lazy(() => import('./pages/Opportunites'))
 const Clients = lazy(() => import('./pages/Clients'))
 const Fournisseurs = lazy(() => import('./pages/Fournisseurs'))
 const FacturesClients = lazy(() => import('./pages/FacturesClients'))
@@ -92,6 +93,7 @@ function Gate() {
             <Route path="projets" element={<Projets />} />
             <Route path="projets/:id" element={<ProjetDetail />} />
             <Route path="batiments" element={<Batiments />} />
+            <Route path="opportunites" element={<Opportunites />} />
             <Route path="batiments/:id" element={<Batiment />} />
             {/* Ancien onglet "Devis" fusionné dans Projets (un projet démarre
                 directement en devis, statut "Brouillon") — on garde une
