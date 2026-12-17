@@ -135,8 +135,15 @@ export default function Dashboard() {
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: colors.inkFaint, fontFamily: fonts.display }}>Chargement...</div>
 
+  // Chaque zone du tableau de bord dans son propre cadre blanc sur le fond
+  // crème (demandé par Louis, déc. 2026) — pour distinguer les blocs d'un
+  // coup d'œil. La dernière ligne d'une liste n'a pas de trait du bas : le
+  // bord du cadre suffit (voir la règle .zone-liste plus bas).
+  const zone = { background: colors.surface, border: '1px solid ' + colors.line, padding: isMobile ? '16px 16px 6px' : '20px 22px 8px', minWidth: 0 }
+
   return (
     <div style={{ padding: isMobile ? '28px 18px 60px' : '48px 40px 80px', fontFamily: fonts.display, color: colors.ink, maxWidth: 1180, margin: '0 auto' }}>
+      <style>{'.zone-liste > div:last-child { border-bottom: none !important; }'}</style>
       {/* Header */}
       <p style={eyebrow}>Partenaires Particuliers</p>
       <h1 style={{ margin: '14px 0 0', fontSize: isMobile ? 26 : 34, fontWeight: 700, letterSpacing: '-0.015em' }}>Tableau de bord</h1>
@@ -147,7 +154,7 @@ export default function Dashboard() {
       {/* Solde bancaire (Qonto) — juste le solde, rien d'autre : pas de
           bouton/lien (Rapprocher, Voir le financier...), ces actions vivent
           dans Financier (voir Layout.jsx pour l'accès depuis le menu). */}
-      <div style={{ marginTop: isMobile ? 36 : 56, padding: '0 0 28px', textAlign: 'center' }}>
+      <div style={{ ...zone, marginTop: isMobile ? 28 : 40, padding: isMobile ? '22px 16px' : '28px 22px', textAlign: 'center' }}>
         <div style={{ ...eyebrow, marginBottom: 14 }}>Solde bancaire — Qonto</div>
         {loadingSoldeQonto ? (
           <div style={{ fontSize: 13, color: colors.inkFaint }}>Chargement...</div>
@@ -160,20 +167,19 @@ export default function Dashboard() {
 
       {/* Alertes */}
       {(stats.nbFfrsEnRetard > 0 || stats.nbDepEnRetard > 0) && (
-        <div style={{ marginTop: 8 }}>
+        <div className="zone-liste" style={{ ...zone, marginTop: 16, padding: isMobile ? '0 16px' : '0 22px', borderLeft: '3px solid ' + colors.danger }}>
           {stats.nbFfrsEnRetard > 0 && (
-            <div style={{ borderTop: '1px solid ' + colors.line, padding: '14px 0', display: 'flex', gap: 14, alignItems: 'baseline', fontSize: 13 }}>
+            <div style={{ borderBottom: '1px solid ' + colors.line, padding: '14px 0', display: 'flex', gap: 14, alignItems: 'baseline', fontSize: 13 }}>
               <span style={{ ...marker(colors.danger), marginTop: 5 }} />
               <span>{stats.nbFfrsEnRetard} facture(s) fournisseur en retard <span style={{ color: colors.inkMuted }}>— voir « Factures frs. à payer » ci-dessous</span></span>
             </div>
           )}
           {stats.nbDepEnRetard > 0 && (
-            <div style={{ borderTop: '1px solid ' + colors.line, borderBottom: stats.nbFfrsEnRetard ? 'none' : '1px solid ' + colors.line, padding: '14px 0', display: 'flex', gap: 14, alignItems: 'baseline', fontSize: 13 }}>
+            <div style={{ borderBottom: '1px solid ' + colors.line, padding: '14px 0', display: 'flex', gap: 14, alignItems: 'baseline', fontSize: 13 }}>
               <span style={{ ...marker(colors.warning), marginTop: 5 }} />
               <span>{stats.nbDepEnRetard} dépense(s) générale(s) en retard <span style={{ color: colors.inkMuted }}>— voir « Dépenses à payer » ci-dessous</span></span>
             </div>
           )}
-          <div style={{ borderBottom: '1px solid ' + colors.line }} />
         </div>
       )}
 
@@ -186,11 +192,11 @@ export default function Dashboard() {
       {/* Relances à faire — factures clients en retard ; le bouton ouvre un
           aperçu/édition avant tout envoi (voir modale ci-dessus). */}
       {relances.length > 0 && (
-        <div style={{ marginTop: 48 }}>
+        <div style={{ ...zone, marginTop: 24, borderTop: '3px solid ' + colors.danger }}>
           <div style={{ ...sectionTitle, marginBottom: 18, color: colors.danger }}>
             Relances à faire <span style={{ color: colors.inkFaint, fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— {relances.length} facture(s) client en retard</span>
           </div>
-          <div style={{ borderTop: '1px solid ' + colors.line }}>
+          <div className="zone-liste" style={{ borderTop: '1px solid ' + colors.line }}>
             {relances.map(f => {
               const joursRetard = f.date_echeance ? Math.floor((new Date() - new Date(f.date_echeance)) / 86400000) : null
               return (
@@ -231,7 +237,7 @@ export default function Dashboard() {
           plutôt qu'un vrai logo, pour repérer le projet plus vite d'un
           coup d'œil sans avoir à gérer un fichier par client. */}
       {favoris.length > 0 && (
-        <div style={{ marginTop: 48 }}>
+        <div style={{ ...zone, marginTop: 24, paddingBottom: isMobile ? 16 : 22 }}>
           <h2 style={{ ...sectionTitle, marginBottom: 18 }}>
             Favoris <span style={{ color: colors.inkFaint, fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— projets épinglés</span>
           </h2>
@@ -240,7 +246,7 @@ export default function Dashboard() {
               const nomClient = p.clients?.nom || 'Sans client'
               return (
                 <div key={p.id} onClick={() => navigate('/projets/' + p.id)}
-                  style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', border: '1px solid ' + colors.line, cursor: 'pointer', minWidth: 220, flex: isMobile ? '1 1 100%' : '0 1 auto' }}>
+                  style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', border: '1px solid ' + colors.line, background: colors.bg, cursor: 'pointer', minWidth: 220, flex: isMobile ? '1 1 100%' : '0 1 auto' }}>
                   <div style={{ width: 36, height: 36, borderRadius: '50%', background: couleurAvatar(nomClient), color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 600, flexShrink: 0 }}>
                     {initiales(nomClient)}
                   </div>
@@ -266,10 +272,10 @@ export default function Dashboard() {
           respectivement par le bouton "Vue globale" de l'onglet Projets
           (voir Projets.jsx) et par le hub Financier (qui regroupe déjà
           tout le suivi financier). */}
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? 36 : 48, marginTop: 48 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: isMobile ? 16 : 24, marginTop: 24, alignItems: 'start' }}>
 
         {/* Commandes en attente */}
-        <div>
+        <div style={zone}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, marginBottom: 16 }}>
             <h2 style={sectionTitle}>Commandes en attente</h2>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
@@ -277,7 +283,7 @@ export default function Dashboard() {
               <a onClick={() => navigate('/commandes-fournisseurs', { state: { statuts: ['Brouillon'] } })} style={quietLink}>Voir tout</a>
             </div>
           </div>
-          <div style={{ borderTop: '1px solid ' + colors.line }}>
+          <div className="zone-liste" style={{ borderTop: '1px solid ' + colors.line }}>
             {cmdEnAttente.length === 0 ? (
               <div style={{ padding: '20px 0', color: colors.inkFaint, fontSize: 13, borderBottom: '1px solid ' + colors.line }}>Aucune commande en attente</div>
             ) : cmdEnAttente.map(c => (
@@ -297,12 +303,12 @@ export default function Dashboard() {
         </div>
 
         {/* Factures frs à payer */}
-        <div>
+        <div style={zone}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 16 }}>
             <h2 style={sectionTitle}>Factures frs. à payer</h2>
             <span style={{ fontSize: 12, color: colors.warning }}>{fmt(stats.totalFfrsAPayer)}</span>
           </div>
-          <div style={{ borderTop: '1px solid ' + colors.line }}>
+          <div className="zone-liste" style={{ borderTop: '1px solid ' + colors.line }}>
             {facturesFrsAPayer.length === 0 ? (
               <div style={{ padding: '20px 0', color: colors.inkFaint, fontSize: 13, borderBottom: '1px solid ' + colors.line }}>Aucune facture à payer</div>
             ) : (
@@ -329,12 +335,12 @@ export default function Dashboard() {
         </div>
 
         {/* Factures clients à encaisser */}
-        <div>
+        <div style={zone}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 16 }}>
             <h2 style={sectionTitle}>Factures cli. à encaisser</h2>
             <span style={{ fontSize: 12, color: colors.success }}>{fmt(stats.totalFcliAEncaisser)}</span>
           </div>
-          <div style={{ borderTop: '1px solid ' + colors.line }}>
+          <div className="zone-liste" style={{ borderTop: '1px solid ' + colors.line }}>
             {facturesCliAEncaisser.length === 0 ? (
               <div style={{ padding: '20px 0', color: colors.inkFaint, fontSize: 13, borderBottom: '1px solid ' + colors.line }}>Aucune facture en attente</div>
             ) : (
@@ -361,12 +367,12 @@ export default function Dashboard() {
         </div>
 
         {/* Dépenses générales à payer */}
-        <div>
+        <div style={zone}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 16 }}>
             <h2 style={sectionTitle}>Dépenses à payer</h2>
             <span style={{ fontSize: 12, color: colors.warning }}>{fmt(stats.totalDepensesAPayer)}</span>
           </div>
-          <div style={{ borderTop: '1px solid ' + colors.line }}>
+          <div className="zone-liste" style={{ borderTop: '1px solid ' + colors.line }}>
             {depensesAPayer.length === 0 ? (
               <div style={{ padding: '20px 0', color: colors.inkFaint, fontSize: 13, borderBottom: '1px solid ' + colors.line }}>Aucune dépense à payer</div>
             ) : (
