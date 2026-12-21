@@ -7,6 +7,7 @@ import { caProjet, estSigne } from '../lib/avenants'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
 import { IconClient, IconFournisseur, IconCommande } from '../components/Icons'
 import { SelecteurBatiment } from '../components/SelecteurBatiment'
+import { SelecteurClient } from '../components/SelecteurClient'
 
 // Raccourcis de filtrage courants pour le widget "Vue globale des projets"
 // (voir plus bas) — l'utilisateur peut aussi cocher/décocher chaque statut
@@ -643,11 +644,14 @@ export default function Projets() {
               style={{ ...inputUnderline, marginBottom: 18 }} />
 
             <label style={label}>Client</label>
-            <select value={form.client_id} onChange={e => setForm(p => ({ ...p, client_id: e.target.value, contact_id: '', batiment_id: '' }))}
-              style={{ ...inputUnderline, marginBottom: 18, cursor: 'pointer' }}>
-              <option value=''>— Aucun —</option>
-              {clients.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
-            </select>
+            {/* « + Nouveau client » crée le client sur place, sans fermer
+                ce formulaire (voir components/SelecteurClient.jsx). */}
+            <div style={{ marginBottom: 18 }}>
+              <SelecteurClient clients={clients} value={form.client_id}
+                onChange={client_id => setForm(p => ({ ...p, client_id, contact_id: '', batiment_id: '' }))}
+                onCree={c => setClients(prev => [...prev, c].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')))}
+                inputStyle={inputUnderline} />
+            </div>
 
             {/* N'apparaît que si le client choisi a au moins un contact
                 enregistré (onglet Clients → Contacts) — sinon le sélecteur

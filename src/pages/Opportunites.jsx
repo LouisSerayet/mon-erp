@@ -5,6 +5,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import { fmtEUR as fmt, fmtDateFr as fmtDate } from '../lib/calculs'
 import { STATUTS_OPPORTUNITE, STATUTS_ACTIFS, aRelancer, nomTiers, trierOpportunites, aujourdhuiIso } from '../lib/opportunites'
 import { colors, fonts, eyebrow, quietLink, marker } from '../lib/theme'
+import { SelecteurClient, ClientRapide } from '../components/SelecteurClient'
 
 // Onglet « Opportunités » (demandé par Louis, déc. 2026) : toutes les
 // nouvelles pistes notées au fil de l'eau pour ne pas les oublier, avec
@@ -40,6 +41,10 @@ export default function Opportunites() {
   const [search, setSearch] = useState('')
   const [form, setForm] = useState(null) // { ...VIDE, id? } : création ou modification
   const [busy, setBusy] = useState(null)
+  // « Créer le projet » d'une piste sans client : panneau sous la ligne pour
+  // créer le client sur place (pré-rempli avec le prospect) ou en choisir
+  // un existant, sans quitter la page. { id, clientExistant }
+  const [conversion, setConversion] = useState(null)
 
   async function charger() {
     setLoading(true)
@@ -92,25 +97,27 @@ export default function Opportunites() {
   // Transforme la piste en projet (brouillon) : client existant, ou client
   // créé à partir du prospect si Louis le confirme ; les notes et le
   // contact suivent dans les notes du projet.
-  async function creerProjet(op) {
+  // Clic sur « Créer le projet » : directement si la piste a déjà un client
+  // (ou si le prospect porte exactement le nom d'un client existant),
+  // sinon ouverture du panneau de création du client.
+  function demanderProjet(op) {
+    setErreur('')
+    if (op.client_id) { creerProjet(op, op.client_id); return }
+    const existant = op.prospect && clients.find(c => c.nom.trim().toLowerCase() === op.prospect.trim().toLowerCase())
+    if (existant) { creerProjet(op, existant.id); return }
+    setConversion({ id: op.id, clientExistant: '' })
+  }
+
+  // Crée le projet (brouillon) avec le client choisi ou créé (ou sans client)
+  // ; notes, contact et montant estimé suivent dans les notes du projet.
+  async function creerProjet(op, clientId) {
     setBusy(op.id); setErreur('')
-    let clientId = op.client_id || null
-    if (!clientId && op.prospect) {
-      const existant = clients.find(c => c.nom.trim().toLowerCase() === op.prospect.trim().toLowerCase())
-      if (existant) clientId = existant.id
-      else if (window.confirm('« ' + op.prospect + ' » n\'est pas encore un client. Le créer comme client pour ce projet ?\n(Annuler : le projet sera créé sans client.)')) {
-        const { data: cl, error: errCl } = await supabase.from('clients').insert([{ nom: op.prospect.trim() }]).select('id, nom').single()
-        if (errCl) { setErreur('Client non créé : ' + errCl.message); setBusy(null); return }
-        clientId = cl.id
-        setClients(prev => [...prev, cl])
-      }
-    }
     const notes = [op.notes, op.contact ? 'Contact : ' + op.contact : null, op.montant_estime ? 'Montant estimé (opportunité) : ' + fmt(op.montant_estime) + ' HT' : null].filter(Boolean).join('\n')
     const { data: projet, error } = await supabase.from('projets').insert([{
-      nom: op.titre, client_id: clientId, statut: 'Brouillon', taux_tva: 20, montant_ht: 0, notes: notes || null,
+      nom: op.titre, client_id: clientId || null, statut: 'Brouillon', taux_tva: 20, montant_ht: 0, notes: notes || null,
     }]).select('id').single()
     if (error) { setErreur('Projet non créé : ' + error.message); setBusy(null); return }
-    await supabase.from('opportunites').update({ statut: 'Projet créé', projet_id: projet.id, ...(clientId && !op.client_id ? { client_id: clientId } : {}) }).eq('id', op.id)
+    await supabase.from('opportunites').update({ statut: 'Projet créé', projet_id: projet.id, ...(clientId && !op.client_id ? { client_id: clientId, prospect: null } : {}) }).eq('id', op.id)
     setBusy(null)
     navigate('/projets/' + projet.id)
   }
@@ -156,10 +163,11 @@ export default function Opportunites() {
           </div>
           <div>
             <label style={fieldLabel}>Client</label>
-            <select value={form.client_id} onChange={e => setForm(f => ({ ...f, client_id: e.target.value }))} style={{ ...inputUnderline, cursor: 'pointer' }}>
-              <option value=''>— Nouveau prospect (pas encore client) —</option>
-              {clients.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
-            </select>
+            <SelecteurClient clients={clients} value={form.client_id} libelleVide="— Prospect (pas encore client) —"
+              initialCreation={{ nom: form.prospect, contact: form.contact }}
+              onChange={client_id => setForm(f => ({ ...f, client_id }))}
+              onCree={c => setClients(prev => [...prev, c].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')))}
+              inputStyle={inputUnderline} />
           </div>
           {!form.client_id ? (
             <div>
@@ -226,6 +234,26 @@ export default function Opportunites() {
                 <div style={{ fontSize: 11, color: colors.inkFaint, marginTop: 6 }}>
                   Notée le {fmtDate(op.created_at)}{op.created_by_email ? ' par ' + op.created_by_email.split('@')[0] : ''}
                 </div>
+                {conversion?.id === op.id && (
+                  <div style={{ marginTop: 14, maxWidth: 560 }}>
+                    <div style={{ fontSize: 13, marginBottom: 10 }}>
+                      {op.prospect ? <>« {op.prospect} » n'est pas encore client : crée-le ici, le projet suivra.</> : <>Cette piste n'a pas de client : crée-le ici ou choisis-en un.</>}
+                    </div>
+                    <ClientRapide clients={clients} inputStyle={inputUnderline} libelleBouton="Créer le client et le projet"
+                      initial={{ nom: op.prospect || '', contact: op.contact || '' }}
+                      onCree={c => { if (!clients.some(x => x.id === c.id)) setClients(prev => [...prev, c]); setConversion(null); creerProjet(op, c.id) }}
+                      onAnnuler={() => setConversion(null)} />
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 12, fontSize: 12.5 }}>
+                      <span style={{ color: colors.inkMuted }}>ou</span>
+                      <select value={conversion.clientExistant} onChange={e => setConversion(cv => ({ ...cv, clientExistant: e.target.value }))} style={{ ...inputUnderline, width: 'auto', minWidth: 200, cursor: 'pointer' }}>
+                        <option value=''>Choisir un client existant…</option>
+                        {clients.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
+                      </select>
+                      <button onClick={() => { const id = conversion.clientExistant; setConversion(null); creerProjet(op, id) }} disabled={!conversion.clientExistant} style={{ ...quietLink, opacity: conversion.clientExistant ? 1 : 0.4 }}>Créer le projet</button>
+                      <button onClick={() => { setConversion(null); creerProjet(op, null) }} style={{ ...quietLink, color: colors.inkFaint, borderBottomColor: colors.inkFaint }}>Créer sans client</button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div style={{ width: isMobile ? 'auto' : 150, textAlign: isMobile ? 'left' : 'right', flexShrink: 0 }}>
                 <div style={{ fontFamily: fonts.mono, fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>{op.montant_estime ? fmt(op.montant_estime) : '—'}</div>
@@ -250,7 +278,7 @@ export default function Opportunites() {
                   {op.projet_id ? (
                     <button onClick={() => navigate('/projets/' + op.projet_id)} style={{ ...quietLink, color: colors.success, borderBottomColor: colors.success }}>Voir le projet</button>
                   ) : op.statut !== 'Abandonnée' && (
-                    <button onClick={() => creerProjet(op)} disabled={busy === op.id} style={{ ...quietLink, color: colors.ink, borderBottomColor: colors.ink }}>{busy === op.id ? 'Création...' : 'Créer le projet'}</button>
+                    <button onClick={() => demanderProjet(op)} disabled={busy === op.id} style={{ ...quietLink, color: colors.ink, borderBottomColor: colors.ink }}>{busy === op.id ? 'Création...' : 'Créer le projet'}</button>
                   )}
                   <button onClick={() => { setForm({ ...VIDE, ...op, client_id: op.client_id || '', prospect: op.prospect || '', contact: op.contact || '', notes: op.notes || '', date_relance: op.date_relance || '', montant_estime: op.montant_estime ?? '' }); setErreur(''); window.scrollTo({ top: 0, behavior: 'smooth' }) }} style={quietLink}>Modifier</button>
                   <button onClick={() => supprimer(op)} style={{ ...quietLink, color: colors.inkFaint, borderBottomColor: colors.inkFaint }}>Supprimer</button>

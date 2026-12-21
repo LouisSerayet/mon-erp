@@ -30,6 +30,7 @@ import { useLiensDocuments, lienDocument } from '../lib/documents'
 import { estAvoir, avoirsDeLaFacture, resteApresAvoirs, facturesImputables, imputerAvoirFrs, avoirsAMarquerPayes } from '../lib/avoirsFrs'
 import { blocageCommande, mentionStatutCommande } from '../lib/commandesFrs'
 import { SelecteurBatiment } from '../components/SelecteurBatiment'
+import { SelecteurClient } from '../components/SelecteurClient'
 import { libelleBatiment } from '../lib/batiments'
 
 const TABS = [
@@ -3560,11 +3561,10 @@ export default function ProjetDetail() {
                     </div>
                     <div style={{ gridColumn: '1 / -1' }}>
                       <label style={fieldLabel}>Client</label>
-                      <select value={formInfos.client_id || ''} onChange={e => { setFormInfos(p => ({ ...p, client_id: e.target.value, contact_id: '', ...('batiment_id' in p ? { batiment_id: '' } : {}) })); fetchContactsEdit(e.target.value) }}
-                        style={{ ...inputUnderline, cursor: 'pointer' }}>
-                        <option value=''>—</option>
-                        {clientsListe.map(c => <option key={c.id} value={c.id}>{c.nom}</option>)}
-                      </select>
+                      <SelecteurClient clients={clientsListe} value={formInfos.client_id || ''} libelleVide="—"
+                        onChange={client_id => { setFormInfos(p => ({ ...p, client_id, contact_id: '', ...('batiment_id' in p ? { batiment_id: '' } : {}) })); fetchContactsEdit(client_id) }}
+                        onCree={c => setClientsListe(prev => [...prev, c].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')))}
+                        inputStyle={inputUnderline} />
                     </div>
                     {/* N'apparaît que si le client a au moins un contact
                         enregistré — permet de choisir/corriger quel
