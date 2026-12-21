@@ -31,9 +31,40 @@ import { L, fmtMontant } from './pdfI18n'
 // par une version qui normalise d'abord la chaîne en forme Unicode
 // "précomposée" (NFC) avant de déléguer à l'originale. À utiliser partout
 // où un document PDF est créé, à la place de `new jsPDF(...)`.
+//
+// Déc. 2026 (devis SMG PIXIS) : ces polices ne connaissent que le jeu de
+// caractères Windows-1252. Un seul caractère hors de ce jeu dans une ligne
+// (« ≈ », espace fine insécable des montants formatés en français...) et
+// jsPDF imprime toute la ligne lettre par lettre, très espacée et coupée à
+// droite. On remplace donc ces caractères par un équivalent imprimable (voir
+// texteCompatiblePdf) avant tout affichage.
+const REMPLACEMENTS_PDF = [
+  [/[\u202F\u2007\u2009\u200A\u2002-\u2006\u2008\u205F\u3000]/g, ' '], // espaces fines / insécables étroites
+  [/[\u200B-\u200D\u2060\uFEFF]/g, ''],                                   // caractères invisibles
+  [/[≈≃≅]\s?/g, 'env. '],
+  [/≤/g, '<='], [/≥/g, '>='], [/≠/g, '<>'], [/±/g, '+/-'],
+  [/[−‑‐]/g, '-'],                                                        // moins, tirets insécables
+  [/[→⇒➔]/g, '->'], [/[←⇐]/g, '<-'],
+  [/[✓✔☑]/g, 'OK'], [/[✗✘]/g, 'x'],
+  [/⌀/g, 'Ø'], [/[″]/g, '"'], [/[′]/g, "'"],
+]
+// Caractères imprimables avec les polices standard de jsPDF (Windows-1252).
+const CP1252_EXTRA = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'
+const estImprimable = c => c <= '\u007F' || (c >= '\u00A0' && c <= '\u00FF') || CP1252_EXTRA.includes(c)
+
+export function texteCompatiblePdf(texte) {
+  if (typeof texte !== 'string') return texte
+  let t = texte.normalize('NFC')
+  for (const [re, par] of REMPLACEMENTS_PDF) t = t.replace(re, par)
+  if ([...t].every(estImprimable)) return t
+  // Dernier recours : lettre accentuée inconnue -> lettre de base ; sinon on
+  // retire le caractère plutôt que de casser toute la ligne.
+  return [...t].map(c => (estImprimable(c) ? c : [...c.normalize('NFKD')].filter(estImprimable).join(''))).join('')
+}
+
 export function creerDocumentPDF(options) {
   const doc = new jsPDF(options)
-  const normaliser = t => typeof t === 'string' ? t.normalize('NFC') : Array.isArray(t) ? t.map(normaliser) : t
+  const normaliser = t => typeof t === 'string' ? texteCompatiblePdf(t) : Array.isArray(t) ? t.map(normaliser) : t
   for (const methode of ['text', 'getTextWidth', 'getStringUnitWidth', 'splitTextToSize']) {
     const original = doc[methode].bind(doc)
     doc[methode] = (premier, ...rest) => original(normaliser(premier), ...rest)
@@ -62,6 +93,12 @@ export const MARGIN_R = 196 // = 210 - 14, bord droit du contenu
 // hors du total principal).
 export const TABLE_STYLE = { fontSize: 9, cellPadding: 2.5, overflow: 'linebreak', textColor: INK }
 export const TABLE_HEAD_STYLE = { fillColor: NAVY, textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8 }
+// Cellules de la ligne de total (pied de tableau) : jspdf-autotable
+// n'applique pas columnStyles au pied, d'où un total aligné à gauche et dans
+// une autre police que la colonne au-dessus. Libellé et montant sont donc
+// alignés à droite, montant en Courier comme les montants des lignes.
+export const libelleTotal = content => ({ content, styles: { halign: 'right' } })
+export const montantTotal = content => ({ content, styles: { halign: 'right', font: 'courier' } })
 export const TABLE_FOOT_STYLE = { fillColor: [255, 255, 255], textColor: INK, fontStyle: 'bold', lineWidth: { top: 0.2 }, lineColor: LINE }
 export const TABLE_ALT_ROW_STYLE = { fillColor: [249, 250, 251] }
 

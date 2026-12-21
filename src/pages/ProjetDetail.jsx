@@ -9,7 +9,7 @@ import { useDroits } from '../lib/useDroits'
 import { useRelance } from '../lib/useRelance'
 import { ModalRelance } from '../components/ModalRelance'
 import { calculerLigne, getNatureLigne, natureLigneVersChamps, ligneCompteDansTotal, natureLigneDepuisTexte, NATURE_LIGNE_OPTIONS, calculerEcheance, resteADepenserParCoeff, montantRemiseProjet, fmtEUR as fmt, fmtDateFr as fmtDate } from '../lib/calculs'
-import { creerDocumentPDF, INK, MUTED, LINE, WARNING, WARNING_BG, fmt as fmtEUR, enTeteDocument, bandeauHaut, titreSection, blocMetaEtDestinataire, blocTotaux, blocConditionsEtSignature, piedDePage, lignesAdresse, TABLE_STYLE, TABLE_HEAD_STYLE, TABLE_FOOT_STYLE, TABLE_ALT_ROW_STYLE } from '../lib/pdfStyle'
+import { creerDocumentPDF, INK, MUTED, LINE, WARNING, WARNING_BG, fmt as fmtEUR, enTeteDocument, bandeauHaut, titreSection, blocMetaEtDestinataire, blocTotaux, blocConditionsEtSignature, piedDePage, lignesAdresse, TABLE_STYLE, TABLE_HEAD_STYLE, TABLE_FOOT_STYLE, TABLE_ALT_ROW_STYLE, libelleTotal, montantTotal } from '../lib/pdfStyle'
 import { ajouterPagesCGV } from '../lib/pdfCgv'
 import { genererFactureCliPDF } from '../lib/pdfFacture'
 import { chargerProfilsParEmail, contactPourProjet } from '../lib/contacts'
@@ -580,7 +580,7 @@ export default function ProjetDetail() {
         startY: y,
         head: [[t.colNumero, t.colCategorie, t.colTotalHtEur]],
         body: bodySynthese,
-        foot: [['', t.totalHtFoot, totalHT !== 0 ? fmtMontant(totalHT, lang) : '']],
+        foot: [['', libelleTotal(t.totalHtFoot), montantTotal(totalHT !== 0 ? fmtMontant(totalHT, lang) : '')]],
         styles: { ...TABLE_STYLE, fontSize: 9, cellPadding: 3 },
         headStyles: TABLE_HEAD_STYLE,
         footStyles: TABLE_FOOT_STYLE,
@@ -673,7 +673,7 @@ export default function ProjetDetail() {
         startY: yLot,
         head: [[t.colNumero, t.colDesignation, t.colUnite, t.colQte, t.colPuHtEur, t.colTotalHtEur]],
         body,
-        foot: [['', '', '', '', t.totalLot(lot.numero), lot.total_ht !== 0 ? fmtMontant(lot.total_ht, lang) : '']],
+        foot: [['', '', '', '', libelleTotal(t.totalLot(lot.numero)), montantTotal(lot.total_ht !== 0 ? fmtMontant(lot.total_ht, lang) : '')]],
         styles: { ...TABLE_STYLE, fontSize: 7.5, cellPadding: 2 },
         headStyles: TABLE_HEAD_STYLE,
         footStyles: TABLE_FOOT_STYLE,
@@ -740,7 +740,7 @@ export default function ProjetDetail() {
         startY: yLot,
         head: [[t.colNumero, t.colDesignation, t.colUnite, t.colQte, t.colPuHtEur, t.colTotalHtEur]],
         body,
-        foot: [['', '', '', '', t.totalHt.toUpperCase(), totalSansLot !== 0 ? fmtMontant(totalSansLot, lang) : '']],
+        foot: [['', '', '', '', libelleTotal(t.totalHt.toUpperCase()), montantTotal(totalSansLot !== 0 ? fmtMontant(totalSansLot, lang) : '')]],
         styles: { ...TABLE_STYLE, fontSize: 7.5, cellPadding: 2 },
         headStyles: TABLE_HEAD_STYLE,
         footStyles: TABLE_FOOT_STYLE,
@@ -803,7 +803,7 @@ export default function ProjetDetail() {
         startY: yOpt,
         head: [[t.colNumero, t.colDesignation, t.colUnite, t.colQte, t.colPuHtEur, t.colTotalHtEur]],
         body: bodyOptions,
-        foot: [['', '', '', '', t.totalOptions, totalOptions !== 0 ? fmtMontant(totalOptions, lang) : '']],
+        foot: [['', '', '', '', libelleTotal(t.totalOptions), montantTotal(totalOptions !== 0 ? fmtMontant(totalOptions, lang) : '')]],
         styles: { ...TABLE_STYLE, fontSize: 7.5, cellPadding: 2 },
         headStyles: { ...TABLE_HEAD_STYLE, fillColor: WARNING_BG, textColor: WARNING, lineColor: WARNING },
         footStyles: { ...TABLE_FOOT_STYLE, fillColor: WARNING_BG, textColor: WARNING, lineColor: WARNING },

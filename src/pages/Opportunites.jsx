@@ -108,13 +108,15 @@ export default function Opportunites() {
     setConversion({ id: op.id, clientExistant: '' })
   }
 
-  // Crée le projet (brouillon) avec le client choisi ou créé (ou sans client)
-  // ; notes, contact et montant estimé suivent dans les notes du projet.
+  // Crée le projet (brouillon) avec le client choisi ou créé (ou sans
+  // client). Rien n'est recopié dans les notes du projet : elles sont
+  // imprimées sur le devis envoyé au client (le montant estimé de la piste
+  // s'y retrouvait, devis SMG PIXIS déc. 2026). Notes, contact et montant
+  // estimé restent consultables sur l'opportunité, reliée au projet.
   async function creerProjet(op, clientId) {
     setBusy(op.id); setErreur('')
-    const notes = [op.notes, op.contact ? 'Contact : ' + op.contact : null, op.montant_estime ? 'Montant estimé (opportunité) : ' + fmt(op.montant_estime) + ' HT' : null].filter(Boolean).join('\n')
     const { data: projet, error } = await supabase.from('projets').insert([{
-      nom: op.titre, client_id: clientId || null, statut: 'Brouillon', taux_tva: 20, montant_ht: 0, notes: notes || null,
+      nom: op.titre, client_id: clientId || null, statut: 'Brouillon', taux_tva: 20, montant_ht: 0,
     }]).select('id').single()
     if (error) { setErreur('Projet non créé : ' + error.message); setBusy(null); return }
     await supabase.from('opportunites').update({ statut: 'Projet créé', projet_id: projet.id, ...(clientId && !op.client_id ? { client_id: clientId, prospect: null } : {}) }).eq('id', op.id)
