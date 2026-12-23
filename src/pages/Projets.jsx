@@ -5,6 +5,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import { fmtEUR as fmt, ligneCompteDansTotal, calculerMarge, totalVenteNetRemise } from '../lib/calculs'
 import { caProjet, estSigne } from '../lib/avenants'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
+import { STANDBY, enStandby, statutAffiche } from '../lib/standby'
 import { IconClient, IconFournisseur, IconCommande } from '../components/Icons'
 import { SelecteurBatiment } from '../components/SelecteurBatiment'
 import { SelecteurClient } from '../components/SelecteurClient'
@@ -19,8 +20,9 @@ const PRESETS_STATUTS = [
   { label: 'Prévisionnel', statuts: ['Brouillon', 'Devis envoyé'] },
   { label: 'Signés & actifs', statuts: ['Devis signé', 'En cours'] },
   { label: 'Clôturés', statuts: ['Finalisation', 'Clôturé'] },
-  { label: 'Tout (hors perdus)', statuts: ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', 'Clôturé'] },
-  { label: 'Tout', statuts: ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', 'Clôturé', 'Perdu'] },
+  { label: 'En standby', statuts: [STANDBY] },
+  { label: 'Tout (hors perdus)', statuts: ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', STANDBY, 'Clôturé'] },
+  { label: 'Tout', statuts: ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', STANDBY, 'Clôturé', 'Perdu'] },
 ]
 
 // Statuts à partir desquels la facturation a un sens à afficher : avant
@@ -59,6 +61,10 @@ function BarreFacturation({ pct, Icon, color, title }) {
 // devient un devis "réel" (Rentabilité, etc.) dès sa création — voir
 // ProjetDetail.jsx pour le détail du cycle de vie et le bouton "Marquer perdu".
 const STATUTS = ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', 'Clôturé', 'Perdu']
+// Statuts proposés dans les filtres, le tri et la vue globale : ceux du
+// cycle de vie, plus « Standby » (projet mis de côté, voir lib/standby.js),
+// qui ne se choisit pas à la création d'un projet.
+const STATUTS_FILTRE = ['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', STANDBY, 'Clôturé', 'Perdu']
 const TAUX_TVA_OPTIONS = [20, 10, 5.5, 0]
 
 const inputUnderline = {
@@ -145,6 +151,8 @@ export default function Projets() {
   // au-dessus de ce tableau plus bas : seuls les 4 chiffres de synthèse
   // (Projets sélectionnés/CA/Coût/Marge) restent toujours visibles.
   const [showDetailStatuts, setShowDetailStatuts] = useState(false)
+  // Standby décoché au départ : un projet mis de côté sort de la liste et
+  // des totaux tant qu'on ne coche pas ce statut.
   const [filtreStatutsGlobal, setFiltreStatutsGlobal] = useState(() => new Set(['Brouillon', 'Devis envoyé', 'Devis signé', 'En cours', 'Finalisation', 'Clôturé']))
   const [baseCoutGlobal, setBaseCoutGlobal] = useState('prevu') // 'prevu' | 'engage'
   const navigate = useNavigate()
@@ -375,12 +383,12 @@ export default function Projets() {
   // Totaux du périmètre actuellement sélectionné (statuts cochés × base de
   // coût prévu/engagé), + détail par statut pour situer chaque catégorie
   // dans l'ensemble.
-  const projetsFiltresGlobal = projetsAvecCouts.filter(p => filtreStatutsGlobal.has(p.statut))
+  const projetsFiltresGlobal = projetsAvecCouts.filter(p => filtreStatutsGlobal.has(statutAffiche(p)))
   const caGlobalFiltre = projetsFiltresGlobal.reduce((s, p) => s + (p.ca || 0), 0)
   const coutGlobalFiltre = projetsFiltresGlobal.reduce((s, p) => s + (baseCoutGlobal === 'prevu' ? p.coutPrevu : p.coutEngage), 0)
   const { marge: margeGlobalFiltre, taux: tauxGlobalFiltre, coeff: coeffGlobalFiltre } = calculerMarge(caGlobalFiltre, coutGlobalFiltre)
-  const breakdownStatuts = STATUTS.map(s => {
-    const ps = projetsAvecCouts.filter(p => p.statut === s)
+  const breakdownStatuts = STATUTS_FILTRE.map(s => {
+    const ps = projetsAvecCouts.filter(p => statutAffiche(p) === s)
     const ca = ps.reduce((sum, p) => sum + (p.ca || 0), 0)
     const cout = ps.reduce((sum, p) => sum + (baseCoutGlobal === 'prevu' ? p.coutPrevu : p.coutEngage), 0)
     const { marge, taux, coeff } = calculerMarge(ca, cout)
@@ -406,8 +414,8 @@ export default function Projets() {
     // Ne s'applique que pour "Tous" — si un statut précis est choisi dans
     // le menu déroulant, ce choix reste prioritaire.
     const matchStatut = filtreStatut === 'Tous'
-      ? filtreStatutsGlobal.has(p.statut) && (!masquerClotures || p.statut !== 'Clôturé') && (!masquerPerdus || p.statut !== 'Perdu')
-      : p.statut === filtreStatut
+      ? filtreStatutsGlobal.has(statutAffiche(p)) && (!masquerClotures || p.statut !== 'Clôturé') && (!masquerPerdus || p.statut !== 'Perdu')
+      : statutAffiche(p) === filtreStatut
     const matchCreateur = filtreCreateur === 'Tous' || p.created_by_email === filtreCreateur
     const matchBatiment = filtreBatiment === 'Tous' || (filtreBatiment === 'aucun' ? !p.batiment_id : p.batiment_id === filtreBatiment)
     return matchSearch && matchStatut && matchCreateur && matchBatiment
@@ -418,8 +426,8 @@ export default function Projets() {
   // liste plutôt que de planter le tri.
   if (tri === 'statut') {
     filtered.sort((a, b) => {
-      const ia = STATUTS.indexOf(a.statut), ib = STATUTS.indexOf(b.statut)
-      return (ia === -1 ? STATUTS.length : ia) - (ib === -1 ? STATUTS.length : ib)
+      const ia = STATUTS_FILTRE.indexOf(statutAffiche(a)), ib = STATUTS_FILTRE.indexOf(statutAffiche(b))
+      return (ia === -1 ? STATUTS_FILTRE.length : ia) - (ib === -1 ? STATUTS_FILTRE.length : ib)
     })
   } else if (tri === 'createur') {
     // Les projets sans créateur connu (créés avant projet_createur_migration.sql,
@@ -494,7 +502,7 @@ export default function Projets() {
             </div>
             <div style={{ fontSize: 11, color: colors.inkFaint, marginBottom: 10, textTransform: 'uppercase', letterSpacing: '.06em' }}>Ou cocher/décocher un statut</div>
             <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-              {STATUTS.map(s => {
+              {STATUTS_FILTRE.map(s => {
                 const actif = filtreStatutsGlobal.has(s)
                 return (
                   <button key={s} onClick={() => toggleStatutGlobal(s)}
@@ -576,7 +584,7 @@ export default function Projets() {
         <select value={filtreStatut} onChange={e => setFiltreStatut(e.target.value)}
           style={{ ...inputUnderline, flex: 1, cursor: 'pointer' }}>
           <option>Tous</option>
-          {STATUTS.map(s => <option key={s}>{s}</option>)}
+          {STATUTS_FILTRE.map(s => <option key={s}>{s}</option>)}
         </select>
         {createurs.length > 1 && (
           <select value={filtreCreateur} onChange={e => setFiltreCreateur(e.target.value)}
@@ -737,7 +745,7 @@ export default function Projets() {
               // n'est visible qu'au marqueur de statut de chaque ligne (ou pas
               // du tout pour le gérant), facile à manquer en survolant vite
               // la liste.
-              const nouveauGroupe = (tri === 'statut' && (i === 0 || filtered[i - 1].statut !== p.statut))
+              const nouveauGroupe = (tri === 'statut' && (i === 0 || statutAffiche(filtered[i - 1]) !== statutAffiche(p)))
                 || (tri === 'createur' && (i === 0 || filtered[i - 1].created_by_email !== p.created_by_email))
                 || (tri === 'batiment' && (i === 0 || cleGroupeBatiment(filtered[i - 1]) !== cleGroupeBatiment(p)))
 
@@ -784,7 +792,7 @@ export default function Projets() {
                               </span>
                             )
                           })()
-                          : <><span style={marker(statutProjetMarker[p.statut])} />{p.statut}</>}
+                          : <><span style={marker(statutProjetMarker[statutAffiche(p)])} />{statutAffiche(p)}</>}
                     </div>
                   )}
                   <div onClick={() => navigate('/projets/' + p.id)}
@@ -848,14 +856,14 @@ export default function Projets() {
                           </div>
                         )}
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: colors.inkMuted, justifyContent: isMobile ? 'flex-start' : 'flex-end' }}>
-                          <span style={marker(statutProjetMarker[p.statut])} />{p.statut}
+                          <span style={marker(statutProjetMarker[statutAffiche(p)])} />{statutAffiche(p)}
                         </div>
                       </div>
                       {/* Raccourci "Clôturer" — uniquement au stade
                           "Finalisation" (étape juste avant "Clôturé" dans le
                           flux), même précondition que le bouton "Valider"
                           de ProjetDetail.jsx. Voir cloturerProjetRapide. */}
-                      {p.statut === 'Finalisation' && (
+                      {p.statut === 'Finalisation' && !enStandby(p) && (
                         <button onClick={e => cloturerProjetRapide(e, p)} disabled={clotureBusy === p.id}
                           style={{ ...quietLink, flexShrink: 0, color: colors.success, borderBottomColor: colors.success, opacity: clotureBusy === p.id ? 0.6 : 1, cursor: clotureBusy === p.id ? 'default' : 'pointer' }}>
                           {clotureBusy === p.id ? 'Vérification...' : 'Clôturer'}

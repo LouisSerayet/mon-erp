@@ -5,6 +5,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import { fmtEUR as fmt, calculerMarge } from '../lib/calculs'
 import { agregatsParProjet, chiffresProjet, syntheseProjets } from '../lib/batiments'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
+import { statutAffiche } from '../lib/standby'
 
 // Fiche d'un bâtiment (demandé par Louis, déc. 2026 — voir
 // sql/batiments_migration.sql et lib/batiments.js) : tous les projets d'un
@@ -12,7 +13,7 @@ import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMa
 // et la marge prévue. On peut y rattacher un projet existant du client ou
 // en retirer un, et modifier le nom/l'adresse du bâtiment.
 
-const STATUTS_ORDRE = ['En cours', 'Devis signé', 'Finalisation', 'Devis envoyé', 'Brouillon', 'Clôturé', 'Perdu']
+const STATUTS_ORDRE = ['En cours', 'Devis signé', 'Finalisation', 'Devis envoyé', 'Brouillon', 'Standby', 'Clôturé', 'Perdu']
 
 const inputUnderline = {
   width: '100%', padding: '8px 2px', background: 'transparent', border: 'none',
@@ -50,7 +51,7 @@ export default function Batiment() {
     if (error || !b) { setErreur(error ? error.message : 'Bâtiment introuvable (supprimé ?).'); setLoading(false); return }
     const [{ data: ps }, { data: autres }] = await Promise.all([
       supabase.from('projets').select('*').eq('batiment_id', id).is('deleted_at', null).order('created_at', { ascending: false }),
-      supabase.from('projets').select('id, nom, statut').eq('client_id', b.client_id).is('batiment_id', null).is('deleted_at', null).order('nom'),
+      supabase.from('projets').select('*').eq('client_id', b.client_id).is('batiment_id', null).is('deleted_at', null).order('nom'),
     ])
     const ids = (ps || []).map(p => p.id)
     let a = agregatsParProjet({})
@@ -138,7 +139,7 @@ export default function Batiment() {
   )
 
   const s = syntheseProjets(projets, agg)
-  const tries = [...projets].sort((a, b) => STATUTS_ORDRE.indexOf(a.statut) - STATUTS_ORDRE.indexOf(b.statut))
+  const tries = [...projets].sort((a, b) => STATUTS_ORDRE.indexOf(statutAffiche(a)) - STATUTS_ORDRE.indexOf(statutAffiche(b)))
   const pct = (part, total) => (total > 0 ? Math.round(part / total * 100) + ' %' : '—')
 
   const chiffres = [
@@ -202,7 +203,7 @@ export default function Batiment() {
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <select value={aRattacher} onChange={e => setARattacher(e.target.value)} style={{ ...inputUnderline, width: 'auto', minWidth: 220, cursor: 'pointer' }}>
               <option value=''>Rattacher un projet de {batiment.clients?.nom || 'ce client'}…</option>
-              {projetsClient.map(p => <option key={p.id} value={p.id}>{p.nom} ({p.statut})</option>)}
+              {projetsClient.map(p => <option key={p.id} value={p.id}>{p.nom} ({statutAffiche(p)})</option>)}
             </select>
             <button onClick={rattacher} disabled={!aRattacher} style={{ ...quietLink, opacity: aRattacher ? 1 : 0.4 }}>Rattacher</button>
           </div>
@@ -252,7 +253,7 @@ export default function Batiment() {
               return (
                 <tr key={p.id} onClick={() => navigate('/projets/' + p.id)} style={{ borderBottom: '1px solid ' + colors.line, cursor: 'pointer', color: perdu ? colors.inkFaint : colors.ink }}>
                   <td style={{ padding: '12px 8px 12px 0', fontWeight: 600 }}>{p.nom}</td>
-                  <td style={{ padding: 10, whiteSpace: 'nowrap', fontSize: 12, color: colors.inkMuted }}><span style={marker(statutProjetMarker[p.statut])} /> {p.statut}</td>
+                  <td style={{ padding: 10, whiteSpace: 'nowrap', fontSize: 12, color: colors.inkMuted }}><span style={marker(statutProjetMarker[statutAffiche(p)])} /> {statutAffiche(p)}</td>
                   <td style={{ padding: 10, textAlign: 'right', ...num }}>{fmt(c.ca)}</td>
                   <td style={{ padding: 10, textAlign: 'right', ...num }}>{c.factClient ? fmt(c.factClient) : '—'}<div style={{ fontSize: 10.5, color: colors.inkFaint }}>{c.factClient ? pct(c.factClient, c.ca) : ''}</div></td>
                   <td style={{ padding: 10, textAlign: 'right', ...num }}>{c.coutEngage ? fmt(c.coutEngage) : '—'}<div style={{ fontSize: 10.5, color: colors.inkFaint }}>{c.coutPrevu ? pct(c.coutEngage, c.coutPrevu) + ' du prévu' : ''}</div></td>

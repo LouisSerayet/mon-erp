@@ -6,6 +6,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import { ConditionsPaiement } from '../components/ConditionsPaiement'
 import { ContactsMultiples } from '../components/ContactsMultiples'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
+import { statutAffiche } from '../lib/standby'
 import { caProjet } from '../lib/avenants'
 
 // Suggestions de types de contact (voir client_contacts_migration.sql) — le
@@ -243,7 +244,7 @@ export default function Clients() {
                 {[
                   ['Projets', projets.length],
                   ['CA total', fmt(totalCA)],
-                  ['En cours', projets.filter(p => p.statut === 'En cours').length],
+                  ['En cours', projets.filter(p => statutAffiche(p) === 'En cours').length],
                 ].map(([lbl, val]) => (
                   <div key={lbl} style={{ borderBottom: '1px solid ' + colors.line, padding: '10px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                     <span style={{ fontSize: 13, color: colors.inkMuted }}>{lbl}</span>
@@ -309,7 +310,7 @@ export default function Clients() {
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 14, fontVariantNumeric: 'tabular-nums', marginBottom: 4 }}>{fmt(caProjet(p, p.montant_ht))}</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: colors.inkMuted, justifyContent: 'flex-end' }}>
-                      <span style={marker(statutProjetMarker[p.statut])} />{p.statut}
+                      <span style={marker(statutProjetMarker[statutAffiche(p)])} />{statutAffiche(p)}
                     </div>
                   </div>
                 </div>

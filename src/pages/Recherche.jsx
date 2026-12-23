@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useIsMobile } from '../lib/useIsMobile'
 import { fmtEUR as fmt, fmtDateFr as fmtDate, termeNettoye, montantSaisi } from '../lib/calculs'
 import { colors, fonts, eyebrow, quietLink, sectionTitle } from '../lib/theme'
+import { statutAffiche } from '../lib/standby'
 
 // Recherche avancée — complète la petite recherche rapide de la barre
 // latérale (Layout.jsx) qui ne couvre que clients/fournisseurs/projets/
@@ -56,7 +57,7 @@ async function chercher({ typesActifs, q, dateDebut, dateFin, montantMin, montan
   // pour voir ce qu'il y a. Le texte/les filtres, quand ils sont renseignés,
   // affinent cette liste au lieu d'être une condition pour la lancer.
   if (typesActifs.projets) {
-    let query = supabase.from('projets').select('id, nom, statut, numero_bon_commande_client, clients(nom)').is('deleted_at', null)
+    let query = supabase.from('projets').select('*, clients(nom)').is('deleted_at', null)
     if (hasTexte) query = query.or(`nom.ilike.${like},numero_bon_commande_client.ilike.${like}`)
     requetes.projets = query.order('created_at', { ascending: false }).limit(30)
   }
@@ -260,7 +261,7 @@ export default function Recherche() {
                   <Ligne key={p.id} onClick={() => navigate('/projets/' + p.id)}
                     principal={p.nom}
                     secondaire={[p.clients?.nom, p.numero_bon_commande_client ? 'BC ' + p.numero_bon_commande_client : null].filter(Boolean).join(' · ')}
-                    droite={p.statut} />
+                    droite={statutAffiche(p)} />
                 ))}
               </Groupe>
             )}

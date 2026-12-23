@@ -40,7 +40,7 @@ export default function Batiments() {
     const [{ data: b, error }, { data: c }, { data: p }, { data: lg }, { data: fc }, { data: ff }, { data: cmd }] = await Promise.all([
       supabase.from('batiments').select('*').is('deleted_at', null).order('nom'),
       supabase.from('clients').select('id, nom').is('deleted_at', null).order('nom'),
-      supabase.from('projets').select('id, client_id, batiment_id, statut, montant_ht, montant_signe_ht, remise_active, remise_type, remise_valeur').is('deleted_at', null),
+      supabase.from('projets').select('*').is('deleted_at', null),
       supabase.from('projet_lignes').select('projet_id, type, lot, total_ht, total_achat, categorie_ligne, variante_active').is('deleted_at', null),
       supabase.from('factures_cli').select('projet_id, montant_ht').is('deleted_at', null),
       supabase.from('factures_frs').select('projet_id, montant_ht').is('deleted_at', null),

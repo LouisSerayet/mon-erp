@@ -18,6 +18,7 @@ import { getBankAccounts, getTransactionsPourRapprochement } from '../lib/useQon
 import { rapprocherFactures, appliquerRapprochement } from '../lib/rapprochement'
 import { envoyerEmailOutlook, creerBrouillonOutlook } from '../lib/useOutlook'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
+import { enStandby, peutEtreEnStandby, statutAffiche } from '../lib/standby'
 import { IconApercu, IconEnvoyer, IconPieces, IconSupprimer, IconGlisser, IconDupliquer } from '../components/Icons'
 import { SaisieMontantTva } from '../components/SaisieMontantTva'
 import { SelecteurFournisseur } from '../components/SelecteurFournisseur'
@@ -221,6 +222,7 @@ export default function ProjetDetail() {
   const [error, setError] = useState('')
   const [editInfos, setEditInfos] = useState(false)
   const [formInfos, setFormInfos] = useState({})
+  const [standbyBusy, setStandbyBusy] = useState(false)
   const [infosError, setInfosError] = useState('')
   const [formCmd, setFormCmd] = useState({ fournisseur_id: '', numero: '', description: '', montant_ht: '', taux_tva: 20, statut: 'Brouillon', date_commande: '', regime_tva: 'normale' })
   const [formFfrs, setFormFfrs] = useState({ fournisseur_id: '', commande_id: '', numero: '', montant_ht: '', taux_tva: 20, statut: 'À payer', date_facture: '', date_echeance: '' })
@@ -1991,6 +1993,8 @@ export default function ProjetDetail() {
       ...('batiment_id' in formInfos ? { batiment_id: formInfos.batiment_id || null } : {}),
       date_debut: formInfos.date_debut || null,
       date_fin_prevue: formInfos.date_fin_prevue || null,
+      // Clôturé ou perdu : le projet n'est plus en standby.
+      ...(projet.standby_depuis && !peutEtreEnStandby(formInfos) ? { standby_depuis: null } : {}),
     }
     // .select().single() force la requête à renvoyer la ligne mise à jour
     // (ou une erreur explicite si aucune ligne n'a été affectée, ex. policy
@@ -2089,9 +2093,23 @@ export default function ProjetDetail() {
   // header). Réactivable ensuite vers "Brouillon" si besoin.
   async function marquerProjetPerdu() {
     if (!confirm('Marquer "' + projet.nom + '" comme perdu ? Le projet sortira du flux actif mais restera consultable.')) return
-    const { error } = await supabase.from('projets').update({ statut: 'Perdu' }).eq('id', id)
+    const { error } = await supabase.from('projets').update({ statut: 'Perdu', ...(projet.standby_depuis ? { standby_depuis: null } : {}) }).eq('id', id)
     if (error) { alert('Erreur lors du changement de statut : ' + error.message); return }
-    setProjet(prev => ({ ...prev, statut: 'Perdu' }))
+    setProjet(prev => ({ ...prev, statut: 'Perdu', ...(prev.standby_depuis ? { standby_depuis: null } : {}) }))
+  }
+
+  // Standby : met le projet de côté sans toucher à son statut (voir
+  // lib/standby.js). Il sort de la liste et des totaux par défaut, et
+  // reprend à la même étape avec « Reprendre ».
+  async function changerStandby(mettre) {
+    if (standbyBusy) return
+    if (mettre && !confirm('Mettre "' + projet.nom + '" en standby ? Le projet sortira de la liste active mais rien n\'est supprimé : tu pourras le reprendre à l\'étape "' + projet.statut + '".')) return
+    setStandbyBusy(true)
+    const standby_depuis = mettre ? new Date().toISOString() : null
+    const { error } = await supabase.from('projets').update({ standby_depuis }).eq('id', id)
+    setStandbyBusy(false)
+    if (error) { alert('Erreur lors du changement de standby : ' + error.message); return }
+    setProjet(prev => ({ ...prev, standby_depuis }))
   }
 
   async function reactiverProjetPerdu() {
@@ -2529,7 +2547,7 @@ export default function ProjetDetail() {
   // asynchrone). Ne s'applique qu'au départ du statut "En cours" — jamais
   // de saut depuis un autre statut, ni de recul automatique.
   async function verifierPassageFinalisationAuto(facturesCliActuelles) {
-    if (projet?.statut !== 'En cours') return
+    if (projet?.statut !== 'En cours' || enStandby(projet)) return
     const cmdNonValidees = commandes.filter(c => c.statut !== 'Validée' && c.statut !== 'Annulée')
     if (cmdNonValidees.length > 0) return
     // Pas de passage automatique tant qu'un avenant attend sa validation —
@@ -3165,7 +3183,7 @@ export default function ProjetDetail() {
             ) : montantRemise > 0 && <div style={{ fontSize: 10, color: colors.inkFaint }}>dont −{fmt(montantRemise)} de remise</div>}
           </div>
           <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: colors.inkMuted }}>
-            <span style={marker(statutProjetMarker[projet.statut])} />{projet.statut}
+            <span style={marker(statutProjetMarker[statutAffiche(projet)])} />{statutAffiche(projet)}
           </span>
           <div style={{ display: 'flex', gap: 16, flexShrink: 0 }}>
             <button onClick={() => ouvrirApercuDevis('fr')} title="Aperçu du devis (français)" style={quietLink}>Devis FR</button>
@@ -3173,6 +3191,14 @@ export default function ProjetDetail() {
             <button onClick={() => setConfirmDupliquerOuvert(true)} disabled={dupliquerBusy} title="Dupliquer ce projet (devis + lignes) pour en repartir" style={quietLink}>
               {dupliquerBusy ? 'Duplication...' : 'Dupliquer'}
             </button>
+            {/* Absent tant que sql/projet_standby_migration.sql n'est pas
+                passée (la colonne n'existe pas encore). */}
+            {'standby_depuis' in projet && peutEtreEnStandby(projet) && (
+              <button onClick={() => changerStandby(!enStandby(projet))} disabled={standbyBusy} style={quietLink}
+                title={enStandby(projet) ? 'Reprendre ce projet à l\'étape "' + projet.statut + '"' : 'Mettre ce projet de côté sans le supprimer'}>
+                {enStandby(projet) ? 'Reprendre' : 'Mettre en standby'}
+              </button>
+            )}
             {['Brouillon', 'Devis envoyé', 'Devis signé'].includes(projet.statut) && (
               <button onClick={marquerProjetPerdu} title="Marquer ce devis/projet comme perdu" style={{ ...quietLink, color: colors.danger, borderBottomColor: colors.danger }}>
                 Marquer perdu
@@ -3352,6 +3378,15 @@ export default function ProjetDetail() {
                 </div>
                 <button onClick={reactiverProjetPerdu} style={quietLink}>
                   Réactiver (repasser en Brouillon)
+                </button>
+              </div>
+            ) : enStandby(projet) ? (
+              <div style={{ borderLeft: '2px solid ' + statutProjetMarker[statutAffiche(projet)], padding: '16px 20px', margin: '0 0 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 13, color: colors.ink }}>
+                  Projet en <strong>standby</strong> depuis le {fmtDate(projet.standby_depuis)}. Il reprendra à l'étape « {projet.statut} ».
+                </div>
+                <button onClick={() => changerStandby(false)} disabled={standbyBusy} style={quietLink}>
+                  Reprendre le projet
                 </button>
               </div>
             ) : (() => {
@@ -3596,7 +3631,7 @@ export default function ProjetDetail() {
                       </div>
                     )}
                     <div>
-                      <label style={fieldLabel}>Statut</label>
+                      <label style={fieldLabel}>{enStandby(projet) ? 'Statut à la reprise' : 'Statut'}</label>
                       <select value={formInfos.statut || ''} onChange={e => setFormInfos(p => ({ ...p, statut: e.target.value }))}
                         style={{ ...inputUnderline, cursor: 'pointer' }}>
                         {STATUTS_PROJET.map(s => <option key={s}>{s}</option>)}
@@ -3664,7 +3699,7 @@ export default function ProjetDetail() {
                       // projet retombe sur le contact principal du client,
                       // déjà visible dans le bloc juste en dessous.
                       ['Contact', projet.client_contacts ? (projet.client_contacts.type + (projet.client_contacts.nom ? ' — ' + projet.client_contacts.nom : '')) : null],
-                      ['Statut', projet.statut],
+                      ['Statut', enStandby(projet) ? statutAffiche(projet) + ' (étape : ' + projet.statut + ')' : projet.statut],
                       ['Surface', projet.surface ? projet.surface + ' m²' : null],
                       // Montant signé en vigueur une fois le devis signé
                       // (voir montantFacturable), avec l'avenant en attente

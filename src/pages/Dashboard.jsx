@@ -7,6 +7,7 @@ import { ModalRelance } from '../components/ModalRelance'
 import { getBankAccounts } from '../lib/useQonto'
 import { useIsMobile } from '../lib/useIsMobile'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, couleurAvatar, initiales, statutProjetMarker } from '../lib/theme'
+import { statutAffiche } from '../lib/standby'
 import { estAvoir, resteApresAvoirs } from '../lib/avoirsFrs'
 
 export default function Dashboard() {
@@ -75,7 +76,7 @@ export default function Dashboard() {
       // soit son stade — sinon l'étoile ne "fait rien" de visible tant que
       // le projet n'a pas changé de statut, ce qui a dérouté Louis à
       // l'usage (nov. 2026).
-      supabase.from('projets').select('id, nom, statut, clients(nom)').is('deleted_at', null).eq('favori', true).order('nom'),
+      supabase.from('projets').select('*, clients(nom)').is('deleted_at', null).eq('favori', true).order('nom'),
     ])
 
     const cmdData = cmd || []
@@ -255,7 +256,7 @@ export default function Dashboard() {
                     <div style={{ fontSize: 11.5, color: colors.inkMuted, marginTop: 2, display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nomClient}</span>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                        <span style={marker(statutProjetMarker[p.statut])} />{p.statut}
+                        <span style={marker(statutProjetMarker[statutAffiche(p)])} />{statutAffiche(p)}
                       </span>
                     </div>
                   </div>

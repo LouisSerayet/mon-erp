@@ -8,6 +8,7 @@
 // projet (ProjetDetail.jsx).
 
 import { caProjet, estSigne } from './avenants'
+import { enStandby } from './standby'
 import { ligneCompteDansTotal, calculerMarge } from './calculs'
 
 const arrondi = n => Math.round((Number(n) || 0) * 100) / 100
@@ -59,7 +60,7 @@ export function syntheseProjets(projets, agg) {
     if (p.statut === 'Perdu') continue
     const c = chiffresProjet(p, agg)
     s.nb++
-    if (!['Clôturé', 'Perdu'].includes(p.statut)) s.nbActifs++
+    if (!['Clôturé', 'Perdu'].includes(p.statut) && !enStandby(p)) s.nbActifs++
     if (c.signe) { s.signe += c.ca; s.coutPrevuSigne += c.coutPrevu } else s.enDevis += c.ca
     s.facture += c.factClient
     s.coutEngage += c.coutEngage

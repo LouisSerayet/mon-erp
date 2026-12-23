@@ -106,4 +106,5 @@ export const statutProjetMarker = {
   'Finalisation': colors.warning,
   'Clôturé': colors.success,
   'Perdu': colors.danger,
+  'Standby': '#8a6b9a',
 }
