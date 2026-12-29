@@ -8,6 +8,7 @@ import { ThTri } from '../components/ThTri'
 import { ConditionsPaiement } from '../components/ConditionsPaiement'
 import { ContactsMultiples } from '../components/ContactsMultiples'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker } from '../lib/theme'
+import { ibanValide, normaliserIban, formaterIban } from '../lib/virements'
 
 const METIERS = ['Électricité', 'Plomberie', 'CVC', 'Menuiserie', 'Cloisons', 'Sols', 'Peinture', 'Serrurerie', 'Informatique', 'Autre']
 
@@ -100,15 +101,17 @@ export default function Fournisseurs() {
     if (savingFournisseur) return
     setError('')
     if (!form.nom.trim()) { setError('Le nom est obligatoire.'); return }
+    if (form.iban && !ibanValide(form.iban)) { setError('IBAN invalide : vérifie la saisie.'); return }
+    const payload = { ...form, ...('iban' in form ? { iban: normaliserIban(form.iban) || null } : {}) }
     setSavingFournisseur(true)
     if (editingId) {
-      const { data, error } = await supabase.from('fournisseurs').update({ ...form }).eq('id', editingId).select().single()
+      const { data, error } = await supabase.from('fournisseurs').update(payload).eq('id', editingId).select().single()
       if (error) { setError('Erreur : ' + error.message); setSavingFournisseur(false); return }
       setShowForm(false); setEditingId(null); setForm(FORM_VIDE)
       setFournisseurOuvert(data) // rafraîchit la vue détail sans repasser par la liste
       fetchFournisseurs()
     } else {
-      const { error } = await supabase.from('fournisseurs').insert([{ ...form }])
+      const { error } = await supabase.from('fournisseurs').insert([payload])
       if (error) { setError('Erreur : ' + error.message); setSavingFournisseur(false); return }
       setShowForm(false)
       setForm(FORM_VIDE)
@@ -118,7 +121,7 @@ export default function Fournisseurs() {
   }
 
   function ouvrirEdition(f) {
-    setForm({ nom: f.nom || '', contact: f.contact || '', email: f.email || '', telephone: f.telephone || '', metier: f.metier || '', rue: f.rue || '', code_postal: f.code_postal || '', ville: f.ville || '', pays: f.pays || 'FR', delai_paiement_jours: f.delai_paiement_jours ?? 30, delai_paiement_fin_mois: f.delai_paiement_fin_mois ?? false, autoliquidation: f.autoliquidation ?? false })
+    setForm({ nom: f.nom || '', contact: f.contact || '', email: f.email || '', telephone: f.telephone || '', metier: f.metier || '', rue: f.rue || '', code_postal: f.code_postal || '', ville: f.ville || '', pays: f.pays || 'FR', delai_paiement_jours: f.delai_paiement_jours ?? 30, delai_paiement_fin_mois: f.delai_paiement_fin_mois ?? false, autoliquidation: f.autoliquidation ?? false, ...('iban' in f ? { iban: formaterIban(f.iban) } : {}) })
     setEditingId(f.id)
     setError('')
     // Si son métier actuel n'est pas dans la liste connue, on ouvre directement en saisie libre.
@@ -135,6 +138,10 @@ export default function Fournisseurs() {
     setFournisseurOuvert(null)
     fetchFournisseurs()
   }
+
+  // Colonne ajoutée par sql/virement_groupe_migration.sql : champ masqué
+  // tant qu'elle n'existe pas.
+  const ibanDisponible = fournisseurs.some(f => 'iban' in f)
 
   // Union de la liste de base et des métiers déjà utilisés (permet de proposer
   // dans le menu déroulant les métiers ajoutés en saisie libre par le passé).
@@ -229,6 +236,12 @@ export default function Fournisseurs() {
             style={{ ...inputUnderline, width: 110 }} />
         </div>
 
+        {ibanDisponible && (
+          <div style={{ marginBottom: 20 }}>
+            <label style={fieldLabel}>IBAN (virement groupé Qonto)</label>
+            <input value={form.iban || ''} onChange={e => setForm(p => ({ ...p, iban: e.target.value }))} placeholder="FR76 ..." style={{ ...inputUnderline, fontFamily: fonts.mono }} />
+          </div>
+        )}
         <ConditionsPaiement jours={form.delai_paiement_jours} finMois={form.delai_paiement_fin_mois}
           onChange={(j, f) => setForm(p => ({ ...p, delai_paiement_jours: j, delai_paiement_fin_mois: f }))} />
         <div style={{ marginBottom: 22 }}>
@@ -280,6 +293,7 @@ export default function Fournisseurs() {
                 ['Rue', fournisseurOuvert.rue],
                 ['Code postal', fournisseurOuvert.code_postal],
                 ['Ville', fournisseurOuvert.ville],
+                ['IBAN', formaterIban(fournisseurOuvert.iban)],
               ].map(([label, val]) => val ? (
                 <div key={label} style={{ borderBottom: '1px solid ' + colors.line, padding: '10px 0', display: 'flex', gap: 16, alignItems: 'baseline' }}>
                   <span style={{ fontSize: 12, color: colors.inkMuted, minWidth: 100 }}>{label}</span>

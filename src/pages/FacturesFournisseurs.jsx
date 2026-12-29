@@ -6,6 +6,8 @@ import { fmtEUR as fmt, fmtDateFr as fmtDate } from '../lib/calculs'
 import { useTri, appliquerTri } from '../lib/useTri'
 import { ThTri } from '../components/ThTri'
 import { colors, fonts, eyebrow, marker } from '../lib/theme'
+import { useDroits } from '../lib/useDroits'
+import { VirementGroupe } from '../components/VirementGroupe'
 
 // Page dédiée "Factures fournisseurs" — vue de navigation/consultation,
 // tous projets confondus (contrairement à l'onglet "Factures frs" d'un
@@ -46,6 +48,9 @@ export default function FacturesFournisseurs() {
   })
   const [dateDebut, setDateDebut] = useState('')
   const [dateFin, setDateFin] = useState('')
+  // Préparation d'un virement groupé Qonto (components/VirementGroupe.jsx).
+  const [virementOuvert, setVirementOuvert] = useState(false)
+  const { aDroit } = useDroits()
   const { cle: triCle, sens: triSens, trierPar } = useTri('date', 'desc')
 
   useEffect(() => {
@@ -92,6 +97,11 @@ export default function FacturesFournisseurs() {
       <p style={eyebrow}>Partenaires Particuliers</p>
       <h1 style={{ margin: '14px 0 0', fontSize: isMobile ? 26 : 34, fontWeight: 700, letterSpacing: '-0.015em' }}>Factures fournisseurs</h1>
       <p style={{ color: colors.inkMuted, fontSize: 13, margin: '10px 0 0' }}>Toutes les factures fournisseurs liées à un projet, tous projets confondus</p>
+      {aDroit('facture_frs_validation') && !virementOuvert && (
+        <button onClick={() => setVirementOuvert(true)} style={{ background: colors.ink, color: colors.surface, border: 'none', padding: '10px 20px', fontSize: 13, fontFamily: fonts.display, cursor: 'pointer', marginTop: 20 }}>
+          Virement groupé Qonto
+        </button>
+      )}
 
       {/* Stats */}
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr 1fr 1fr' : 'repeat(3, 1fr)', gap: 24, margin: '36px 0 32px', paddingBottom: 24, borderBottom: '1px solid ' + colors.line }}>
@@ -108,6 +118,8 @@ export default function FacturesFournisseurs() {
           <div style={{ fontFamily: fonts.mono, fontSize: 24, fontWeight: 500, marginTop: 8, fontVariantNumeric: 'tabular-nums' }}>{factures.length}</div>
         </div>
       </div>
+
+      {virementOuvert && <VirementGroupe onFermer={() => setVirementOuvert(false)} />}
 
       {/* Filtres */}
       <div style={{ marginBottom: 28 }}>
