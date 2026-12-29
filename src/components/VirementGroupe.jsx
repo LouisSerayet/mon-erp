@@ -25,6 +25,8 @@ const jourLocal = (decalage = 0) => {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
 }
 
+const estPdf = f => /\.pdf$/i.test(f.fichier_path || '')
+
 export function VirementGroupe({ onFermer }) {
   const [factures, setFactures] = useState([])
   const [loading, setLoading] = useState(true)
@@ -54,10 +56,13 @@ export function VirementGroupe({ onFermer }) {
     const saisie = montants[l.facture.id]
     return saisie === undefined ? l.montant : Math.round((parseFloat(String(saisie).replace(/\s/g, '').replace(',', '.')) || 0) * 100) / 100
   }
-  const prete = l => ibanValide(l.facture.fournisseurs?.iban) && montantDe(l) > 0
+  // Un IBAN en cours de modification bloque la facture : jamais de fichier
+  // avec l'ancien compte.
+  const prete = l => ibanValide(l.facture.fournisseurs?.iban) && ibans[l.facture.fournisseur_id] === undefined && montantDe(l) > 0
   const choisies = lignes.filter(l => selection.has(l.facture.id) && prete(l))
   const total = choisies.reduce((s, l) => s + montantDe(l), 0)
-  const sansIban = new Set(lignes.filter(l => !ibanValide(l.facture.fournisseurs?.iban)).map(l => l.facture.fournisseur_id)).size
+  const sansIban = [...new Map(lignes.map(l => l.facture.fournisseurs).filter(x => x && !ibanValide(x.iban)).map(x => [x.id, x])).values()]
+  const aLire = sansIban.filter(x => lignes.some(l => l.facture.fournisseur_id === x.id && estPdf(l.facture)))
 
   function basculer(id) {
     setSelection(prev => {
@@ -75,37 +80,55 @@ export function VirementGroupe({ onFermer }) {
       .map(l => l.facture.id)))
   }
 
-  async function enregistrerIban(fournisseur) {
-    const iban = normaliserIban(ibans[fournisseur.id])
-    const dire = m => setMessagesIban(prev => ({ ...prev, [fournisseur.id]: m }))
-    if (!ibanValide(iban)) { dire('IBAN invalide : vérifie la saisie.'); return }
-    if (iban === normaliserIban(ENTREPRISE.banque.iban)) { dire('C\'est ton propre IBAN.'); return }
+  const direIban = (fid, m) => setMessagesIban(prev => ({ ...prev, [fid]: m }))
+
+  // Enregistre l'IBAN dans la fiche du fournisseur (page Fournisseurs).
+  async function enregistrerIban(fournisseur, saisie, message = 'Ajouté à la fiche fournisseur.') {
+    const iban = normaliserIban(saisie)
+    if (!ibanValide(iban)) { direIban(fournisseur.id, 'IBAN invalide : vérifie la saisie.'); return }
+    if (iban === normaliserIban(ENTREPRISE.banque.iban)) { direIban(fournisseur.id, 'C\'est ton propre IBAN.'); return }
     const { error } = await supabase.from('fournisseurs').update({ iban }).eq('id', fournisseur.id)
-    if (error) { dire('Non enregistré : ' + error.message); return }
-    dire('')
+    if (error) { direIban(fournisseur.id, 'Non enregistré : ' + error.message); return }
+    direIban(fournisseur.id, message)
     setIbans(prev => { const n = { ...prev }; delete n[fournisseur.id]; return n })
     setFactures(prev => prev.map(f => f.fournisseur_id === fournisseur.id ? { ...f, fournisseurs: { ...f.fournisseurs, iban } } : f))
   }
 
-  // Propose l'IBAN imprimé sur la facture. Jamais enregistré tout seul : un
-  // faux RIB sur une facture est une fraude courante, Louis confirme.
-  async function lireIban(f) {
-    const fid = f.fournisseur_id
-    const dire = m => setMessagesIban(prev => ({ ...prev, [fid]: m }))
-    setBusy('iban-' + f.id); dire('')
-    try {
-      const { data: blob, error } = await supabase.storage.from('documents').download(f.fichier_path)
-      if (error || !blob) throw new Error('facture introuvable')
-      const { extractText, getDocumentProxy } = await import('unpdf')
-      const { text } = await extractText(await getDocumentProxy(new Uint8Array(await blob.arrayBuffer())), { mergePages: true })
-      const trouves = ibansDansTexte(text, [ENTREPRISE.banque.iban])
-      if (!trouves.length) dire('Aucun IBAN lisible sur cette facture : saisis-le.')
-      else {
-        setIbans(prev => ({ ...prev, [fid]: formaterIban(trouves[0]) }))
-        dire(trouves.length > 1 ? trouves.length + ' IBAN sur la facture : vérifie que c\'est le bon.' : 'Lu sur la facture : vérifie-le avant d\'enregistrer.')
+  // Saisie : enregistrée dès que l'IBAN est complet et valide.
+  function saisirIban(fournisseur, valeur) {
+    setIbans(prev => ({ ...prev, [fournisseur.id]: valeur }))
+    direIban(fournisseur.id, '')
+    if (ibanValide(valeur)) enregistrerIban(fournisseur, valeur)
+  }
+
+  // Lit l'IBAN imprimé sur les factures à payer des fournisseurs donnés et
+  // l'ajoute à leur fiche (demandé par Louis). Seulement s'il n'y a qu'un
+  // IBAN possible sur l'ensemble de leurs factures ; sinon, à choisir à la
+  // main. Un IBAN déjà enregistré n'est jamais remplacé : un faux RIB sur
+  // une facture est une fraude courante.
+  async function lireIbans(fournisseurs) {
+    if (busy) return
+    setBusy('iban')
+    for (const frs of fournisseurs) {
+      direIban(frs.id, 'Lecture...')
+      const pdfs = lignes.map(l => l.facture).filter(f => f.fournisseur_id === frs.id && estPdf(f))
+      const trouves = new Set()
+      let illisibles = 0
+      for (const f of pdfs) {
+        try {
+          const { data: blob, error } = await supabase.storage.from('documents').download(f.fichier_path)
+          if (error || !blob) throw new Error('facture introuvable')
+          const { extractText, getDocumentProxy } = await import('unpdf')
+          const { text } = await extractText(await getDocumentProxy(new Uint8Array(await blob.arrayBuffer())), { mergePages: true })
+          ibansDansTexte(text, [ENTREPRISE.banque.iban]).forEach(x => trouves.add(x))
+        } catch (err) {
+          console.error('Lecture IBAN impossible', f.numero, err)
+          illisibles++
+        }
       }
-    } catch (err) {
-      dire('Lecture impossible (' + err.message + ') : saisis l\'IBAN.')
+      if (trouves.size === 1) await enregistrerIban(frs, [...trouves][0], 'Lu sur la facture et ajouté à la fiche : vérifie-le avant de payer.')
+      else if (trouves.size > 1) direIban(frs.id, 'Plusieurs IBAN trouvés, colle le bon : ' + [...trouves].map(formaterIban).join(' ou '))
+      else direIban(frs.id, illisibles ? 'Facture impossible à lire : saisis l\'IBAN.' : 'Aucun IBAN lisible sur la facture : saisis-le.')
     }
     setBusy('')
   }
@@ -190,7 +213,8 @@ export function VirementGroupe({ onFermer }) {
               <button onClick={() => choisir(jourLocal(7))} style={quietLink}>Échéance sous 7 jours</button>
               <button onClick={() => choisir(null)} style={quietLink}>Toutes</button>
               <button onClick={() => setSelection(new Set())} style={quietLink}>Aucune</button>
-              {sansIban > 0 && <span style={{ color: colors.warning }}>{sansIban} fournisseur{sansIban > 1 ? 's' : ''} sans IBAN</span>}
+              {sansIban.length > 0 && <span style={{ color: colors.warning }}>{sansIban.length} fournisseur{sansIban.length > 1 ? 's' : ''} sans IBAN</span>}
+              {aLire.length > 0 && <button onClick={() => lireIbans(aLire)} disabled={!!busy} style={quietLink}>{busy === 'iban' ? 'Lecture des factures...' : 'Lire les IBAN sur les factures'}</button>}
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', minWidth: 860, borderCollapse: 'collapse', fontSize: 13 }}>
@@ -226,15 +250,23 @@ export function VirementGroupe({ onFermer }) {
                         <td style={{ ...cellule, whiteSpace: 'nowrap', color: echue ? colors.danger : colors.inkMuted }}>{fmtDate(f.date_echeance)}</td>
                         <td style={{ ...cellule, minWidth: 270 }}>
                           {!frs ? <span style={{ color: colors.warning, fontSize: 12 }}>Rattache un fournisseur à la facture</span>
-                            : ibanOk ? <span style={{ fontFamily: fonts.mono, fontSize: 12 }}>{formaterIban(frs.iban)}</span>
                             : (
                               <>
-                                <input aria-label={'IBAN de ' + frs.nom} value={ibans[frs.id] ?? ''} onChange={e => { const v = e.target.value; setIbans(p => ({ ...p, [frs.id]: v })) }} placeholder="FR76 ..." style={{ ...champ, width: '100%', fontSize: 12 }} />
-                                <div style={{ display: 'flex', gap: 14, marginTop: 6 }}>
-                                  {ibans[frs.id] && <button onClick={() => enregistrerIban(frs)} style={{ ...quietLink, fontSize: 11 }}>Enregistrer</button>}
-                                  {/\.pdf$/i.test(f.fichier_path || '') && <button onClick={() => lireIban(f)} disabled={!!busy} style={{ ...quietLink, fontSize: 11 }}>{busy === 'iban-' + f.id ? 'Lecture...' : 'Lire sur la facture'}</button>}
-                                </div>
-                                {messagesIban[frs.id] && <div style={{ ...petit, color: colors.warning }}>{messagesIban[frs.id]}</div>}
+                                {ibanOk && ibans[frs.id] === undefined ? (
+                                  <div style={{ display: 'flex', gap: 12, alignItems: 'baseline' }}>
+                                    <span style={{ fontFamily: fonts.mono, fontSize: 12 }}>{formaterIban(frs.iban)}</span>
+                                    <button aria-label={'Modifier l\'IBAN de ' + frs.nom} onClick={() => { setIbans(p => ({ ...p, [frs.id]: '' })); direIban(frs.id, '') }} style={{ ...quietLink, fontSize: 11 }}>Modifier</button>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <input aria-label={'IBAN de ' + frs.nom} value={ibans[frs.id] ?? ''} onChange={e => saisirIban(frs, e.target.value)}
+                                      onBlur={e => { if (e.target.value && !ibanValide(e.target.value)) direIban(frs.id, 'IBAN incomplet ou invalide : vérifie la saisie.') }}
+                                      placeholder="FR76 ..." style={{ ...champ, width: '100%', fontSize: 12 }} />
+                                    {ibanOk ? <button onClick={() => { setIbans(p => { const n = { ...p }; delete n[frs.id]; return n }); direIban(frs.id, '') }} style={{ ...quietLink, fontSize: 11, marginTop: 6 }}>Annuler</button>
+                                      : !messagesIban[frs.id] && <div style={{ ...petit, color: colors.warning }}>IBAN nécessaire pour cocher la facture</div>}
+                                  </>
+                                )}
+                                {messagesIban[frs.id] && <div style={{ ...petit, color: ibanOk && messagesIban[frs.id].startsWith('Ajouté') ? colors.success : colors.warning }}>{messagesIban[frs.id]}</div>}
                               </>
                             )}
                         </td>
