@@ -19,6 +19,7 @@ const TABLE_LABELS = {
   clients: 'Client',
   fournisseurs: 'Fournisseur',
   depenses_generales: 'Dépense',
+  paiements_factures: 'Paiement de facture',
 }
 
 const ACTION_STYLE = {

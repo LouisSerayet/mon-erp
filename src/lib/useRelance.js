@@ -31,13 +31,17 @@ export function useRelance() {
   const [modalRelanceDraftBusy, setModalRelanceDraftBusy] = useState(false)
 
   function contenuRelance(f) {
+    const euros = n => Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     const joursRetard = f.date_echeance ? Math.floor((new Date() - new Date(f.date_echeance)) / 86400000) : null
     const sujet = 'Relance facture ' + (f.numero || '') + ' — ' + (f.projets?.nom || '')
     const corps = 'Bonjour,\n\nSauf erreur de notre part, la facture ' + (f.numero || '') +
       (f.projets?.nom ? ' (' + f.projets.nom + ')' : '') +
-      ' d\'un montant de ' + Number(f.montant_ht || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' € HT' +
-      (joursRetard !== null ? ', échue depuis ' + joursRetard + ' jour(s),' : '') +
-      ' ne semble pas encore réglée.\n\nPourriez-vous nous indiquer où en est son règlement ?\n\nMerci d\'avance,\nCordialement'
+      (f.recu > 0
+        // Payée en partie (lib/paiements.js) : on réclame le reste, pas tout.
+        ? ' présente un solde restant dû de ' + euros(f.reste) + ' € TTC, après votre règlement de ' + euros(f.recu) + ' €'
+        : ' d\'un montant de ' + euros(f.montant_ht) + ' € HT') +
+      (joursRetard !== null ? ', échue depuis ' + joursRetard + ' jour(s)' + (f.recu > 0 ? '' : ',') : '') +
+      (f.recu > 0 ? '.' : ' ne semble pas encore réglée.') + '\n\nPourriez-vous nous indiquer où en est son règlement ?\n\nMerci d\'avance,\nCordialement'
     return { sujet, corps }
   }
 

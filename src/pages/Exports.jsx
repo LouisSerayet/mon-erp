@@ -12,6 +12,7 @@ import { getBankAccounts } from '../lib/useQonto'
 import { calculerEcheance } from '../lib/calculs'
 import { caProjet } from '../lib/avenants'
 import { ttcDepuisHt } from '../lib/tva'
+import { chargerPaiements, avecPaiements } from '../lib/paiements'
 // Rendu "présentable" (PDF) de la trésorerie prévisionnelle — même mise en
 // page que les devis/factures, voir genererPdfTresoreriePrevisionnelle.
 import { creerDocumentPDF, enTeteDocument, bandeauHaut, titreSection, blocMetaBand, piedDePage, TABLE_STYLE, TABLE_HEAD_STYLE, TABLE_ALT_ROW_STYLE, WARNING, WARNING_BG, INK, MARGIN_L, MARGIN_R } from '../lib/pdfStyle'
@@ -196,8 +197,8 @@ export default function Exports() {
   // mises en forme.
   async function calculerTresoreriePrevisionnelle() {
     const [{ data: facCli, error: errCli }, { data: facFrs, error: errFrs }, { data: cmd, error: errCmd }, { data: proj, error: errProj }] = await Promise.all([
-      supabase.from('factures_cli').select('numero, date_facture, date_echeance, montant_ht, statut, projet_id, projets(nom, taux_tva)').is('deleted_at', null),
-      supabase.from('factures_frs').select('numero, date_facture, date_echeance, montant_ht, taux_tva, statut, commande_id, projet_id, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)').is('deleted_at', null),
+      supabase.from('factures_cli').select('id, numero, date_facture, date_echeance, montant_ht, statut, projet_id, projets(nom, taux_tva)').is('deleted_at', null),
+      supabase.from('factures_frs').select('id, numero, date_facture, date_echeance, montant_ht, taux_tva, statut, commande_id, projet_id, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)').is('deleted_at', null),
       supabase.from('commandes').select('id, numero, montant_ht, taux_tva, regime_tva, statut, projet_id, projets(nom, date_fin_prevue), fournisseurs(nom, delai_paiement_jours, delai_paiement_fin_mois)').is('deleted_at', null),
       // '*' plutôt qu'une liste de colonnes : caProjet (plus bas) lit la
       // remise et montant_signe_ht, sans casser la requête tant que la
@@ -253,16 +254,16 @@ export default function Exports() {
     // physiquement payée en autoliquidation (le fournisseur ne la facture
     // pas, Partenaires Particuliers l'autoliquide) — voir ce fichier pour
     // le détail des règles.
-    const montantTtcFacCli = f => ttcDepuisHt(f.montant_ht || 0, f.projets?.taux_tva ?? 20)
-    const montantTtcFacFrs = f => {
-      const autoliquidation = f.commandes?.regime_tva ? f.commandes.regime_tva === 'autoliquidation' : !!f.fournisseurs?.autoliquidation
-      return autoliquidation ? (f.montant_ht || 0) : ttcDepuisHt(f.montant_ht || 0, f.taux_tva ?? 20)
-    }
+    // Payées en partie : seul le reste est attendu, le début est déjà dans le
+    // solde bancaire (lib/paiements.js).
+    const { liste: paiements } = await chargerPaiements(supabase)
+    const montantTtcFacCli = f => f.reste
+    const montantTtcFacFrs = f => f.reste
 
-    const cliAEncaisser = (facCli || []).filter(f => f.statut !== 'Payée')
+    const cliAEncaisser = avecPaiements('factures_cli', facCli, paiements).filter(f => f.statut !== 'Payée')
     cliAEncaisser.forEach(f => ajouter(encaissements, cleMois(f.date_echeance), montantTtcFacCli(f)))
 
-    const frsAPayer = (facFrs || []).filter(f => f.statut === 'À payer')
+    const frsAPayer = avecPaiements('factures_frs', facFrs, paiements).filter(f => f.statut === 'À payer')
     frsAPayer.forEach(f => ajouter(decaissements, cleMois(f.date_echeance), montantTtcFacFrs(f)))
 
     const arrondi = v => Math.round(v * 100) / 100
@@ -346,8 +347,8 @@ export default function Exports() {
 
     // Détail des échéances derrière la synthèse ci-dessus, pour
     // traçabilité (même esprit que les 3 exports bruts au-dessus).
-    const detailCli = cliAEncaisser.map(f => ({ numero: f.numero, projet: f.projets?.nom || '', dateEcheance: f.date_echeance, montantHt: f.montant_ht || 0, montantTtc: montantTtcFacCli(f), statut: f.statut }))
-    const detailFrs = frsAPayer.map(f => ({ numero: f.numero, fournisseur: f.fournisseurs?.nom || '', projet: f.projets?.nom || '', dateEcheance: f.date_echeance, montantHt: f.montant_ht || 0, montantTtc: montantTtcFacFrs(f) }))
+    const detailCli = cliAEncaisser.map(f => ({ numero: f.numero, projet: f.projets?.nom || '', dateEcheance: f.date_echeance, montantHt: f.resteHt, montantTtc: montantTtcFacCli(f), statut: f.statut }))
+    const detailFrs = frsAPayer.map(f => ({ numero: f.numero, fournisseur: f.fournisseurs?.nom || '', projet: f.projets?.nom || '', dateEcheance: f.date_echeance, montantHt: f.resteHt, montantTtc: montantTtcFacFrs(f) }))
 
     const commandesEstimees = commandesNonFactureesToutes.filter(c => c.dateEstimee)
     const commandesNonFacturees = commandesNonFactureesToutes.filter(c => !c.dateEstimee)

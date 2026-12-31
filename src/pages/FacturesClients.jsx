@@ -40,6 +40,9 @@ const inputUnderline = {
   fontFamily: fonts.display, color: colors.ink,
 }
 
+import { chargerPaiements, avecPaiements } from '../lib/paiements'
+import { PaiementsFacture } from '../components/PaiementsFacture'
+
 export default function FacturesClients() {
   const isMobile = useIsMobile()
   const location = useLocation()
@@ -74,10 +77,11 @@ export default function FacturesClients() {
         // client est rattaché au projet après coup, une facture déjà créée
         // reste orpheline pour toujours si on la lit directement. Même
         // jointure vive que Dashboard.jsx/Exports.jsx/Rapprochement.jsx.
-        .select('id, numero, montant_ht, statut, date_facture, date_echeance, projet_id, projets(nom, clients(id, nom, email))')
+        .select('id, numero, montant_ht, statut, date_facture, date_echeance, projet_id, projets(nom, taux_tva, clients(id, nom, email))')
         .is('deleted_at', null)
         .order('date_facture', { ascending: false })
-      setFactures(data || [])
+      const { liste } = await chargerPaiements(supabase).catch(() => ({ liste: [] }))
+      setFactures(avecPaiements('factures_cli', data, liste))
       setLoading(false)
     })()
   }, [])
@@ -106,7 +110,7 @@ export default function FacturesClients() {
   })
   const filtreesTriees = appliquerTri(filtrees, triCle, triSens, COLONNES_TRI)
 
-  const aEncaisser = factures.filter(f => f.statut !== 'Payée').reduce((s, f) => s + (f.montant_ht || 0), 0)
+  const aEncaisser = factures.filter(f => f.statut !== 'Payée').reduce((s, f) => s + (f.resteHt || 0), 0)
   const enRetard = factures.filter(f => f.statut === 'Envoyée' && f.date_echeance && new Date(f.date_echeance) < new Date())
 
   return (
@@ -183,6 +187,7 @@ export default function FacturesClients() {
                     </span>
                     <span style={{ fontFamily: fonts.mono, fontWeight: 500, fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{fmt(f.montant_ht)}</span>
                   </div>
+                  <PaiementsFacture facture={f} align="right" />
                   {enRetardF && (
                     <div style={{ marginTop: 6, textAlign: 'right' }}>
                       {relance.envoiRelance[f.id] === 'envoye' ? (
@@ -240,6 +245,7 @@ export default function FacturesClients() {
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: colors.inkMuted }}>
                         <span style={marker(STATUT_MARKER[f.statut])} />{f.statut}
                       </span>
+                      <PaiementsFacture facture={f} />
                     </td>
                     <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: enRetardF ? 600 : 400, color: enRetardF ? colors.danger : colors.inkFaint }}>
                       {enRetardF ? 'Oui' : 'Non'}

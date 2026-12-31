@@ -78,7 +78,8 @@ export function lignesAVirer(factures) {
       return {
         facture: f,
         avoirs,
-        montant: arrondi(montantTtcFrs(f) + avoirs.reduce((s, a) => s + montantTtcFrs(a), 0)),
+        // f.recu : déjà viré (paiement partiel, voir lib/paiements.js).
+        montant: arrondi(montantTtcFrs(f) + avoirs.reduce((s, a) => s + montantTtcFrs(a), 0) - (f.recu || 0)),
         avoirNonRattache: !!f.fournisseur_id && avoirsLibres.some(a => a.fournisseur_id === f.fournisseur_id),
       }
     })

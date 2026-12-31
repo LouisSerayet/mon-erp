@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { getBankAccounts, getTransactionsPourRapprochement } from '../../lib/useQonto'
 import { rapprocherFactures, appliquerRapprochement, appliquerRapprochementGroupe } from '../../lib/rapprochement'
+import { chargerPaiements, avecPaiements, facturesAControler, repartirVirement, enregistrerPaiement, montantTransaction, TOLERANCE } from '../../lib/paiements'
+import { PaiementsFacture } from '../../components/PaiementsFacture'
 import { CATEGORIES } from '../../lib/depenses'
 import { CATEGORIES_ECRITURES } from '../../lib/ecrituresDiverses'
 import { fmtEUR as fmt, fmtDateFr as fmtDate } from '../../lib/calculs'
@@ -66,6 +68,13 @@ export default function Rapprochement() {
   const [nbNonRapprocheesTotal, setNbNonRapprocheesTotal] = useState(0) // avant troncature à MAX_NON_RAPPROCHEES
   const [projetsListe, setProjetsListe] = useState([]) // pour le sélecteur de projet de la modale "Créer une facture client"
   const [historique, setHistorique] = useState([])
+  // Paiements partiels (lib/paiements.js) : table présente ou non, factures
+  // ouvertes déjà payées en partie, et factures clients « Payées » dont le
+  // virement est inférieur au TTC.
+  const [paiementsDisponibles, setPaiementsDisponibles] = useState(true)
+  const [partielles, setPartielles] = useState([]) // [{ table, facture }]
+  const [aControler, setAControler] = useState([])
+  const [nonVerifiables, setNonVerifiables] = useState(0)
   const [busy, setBusy] = useState(null) // clé "table:factureId:transactionId" en cours de confirmation
 
   // Modale "Créer une dépense" à partir d'une transaction (débit) sans
@@ -88,6 +97,7 @@ export default function Rapprochement() {
   //   selection (Set d'ids), loading, error } ou null si fermée.
   const [modalGroupe, setModalGroupe] = useState(null)
   const [modalGroupeBusy, setModalGroupeBusy] = useState(false)
+  const [solderEcart, setSolderEcart] = useState(false)
 
   useEffect(() => { lancerRapprochement(); chargerHistorique(); chargerProjets() }, [])
 
@@ -153,20 +163,26 @@ export default function Rapprochement() {
       // projet/tiers. La requête depenses_generales peut échouer si
       // sql/depenses_generales_migration.sql n'a pas encore été exécuté —
       // dans ce cas `dep` reste undefined, géré par le `|| []` plus bas.
-      const [{ data: fcli, error: fcliErr }, { data: ffrs, error: ffrsErr }, { data: dep }] = await Promise.all([
+      const [{ data: fcli, error: fcliErr }, { data: ffrs, error: ffrsErr }, { data: dep }, { data: fpayees }, { disponible, liste: paiements }] = await Promise.all([
         supabase.from('factures_cli')
-          .select('id, numero, montant_ht, statut, date_facture, projet_id, projets(nom, clients(nom))')
+          .select('id, numero, montant_ht, statut, date_facture, projet_id, type_facture, projets(nom, taux_tva, clients(nom))')
           .neq('statut', 'Payée').is('deleted_at', null),
         // taux_tva : nécessaire pour que rapprocherFactures() teste le vrai
         // montant TTC de la facture (voir lib/rapprochement.js) au lieu de
         // supposer 20% pour toutes — sinon une facture à un taux réel
         // différent ne matchait jamais automatiquement sa transaction.
         supabase.from('factures_frs')
-          .select('id, numero, montant_ht, taux_tva, statut, date_facture, projet_id, fournisseur_id, projets(nom), fournisseurs(nom)')
+          .select('id, numero, montant_ht, taux_tva, statut, date_facture, projet_id, fournisseur_id, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)')
           .neq('statut', 'Payée').is('deleted_at', null),
         supabase.from('depenses_generales')
           .select('id, libelle, categorie, numero, montant_ht, taux_tva, statut, date_facture, fournisseurs(nom)')
           .neq('statut', 'Payée').is('deleted_at', null),
+        // Factures clients réglées, pour repérer celles dont le virement
+        // n'atteint pas le TTC. '*' : paiement_verifie_le n'existe qu'une
+        // fois sql/paiements_factures_migration.sql passée.
+        supabase.from('factures_cli').select('*, projets(nom, taux_tva, clients(nom))')
+          .eq('statut', 'Payée').is('deleted_at', null).order('date_facture', { ascending: false }),
+        chargerPaiements(supabase),
       ])
       if (fcliErr) throw fcliErr
       if (ffrsErr) throw ffrsErr
@@ -189,17 +205,24 @@ export default function Rapprochement() {
         ...(liensFrs || []).map(l => l.qonto_transaction_id),
         ...(liensDep || []).map(l => l.qonto_transaction_id),
         ...(liensEcr || []).map(l => l.qonto_transaction_id),
+        ...paiements.map(p => p.qonto_transaction_id),
       ])
 
       // 4. Rapprochement — clients (encaissements, side "credit"),
       // fournisseurs et dépenses générales (paiements sortants, side "debit")
-      const resultatsCli = rapprocherFactures(fcli || [], transactions, 'credit', exclues)
-      const resultatsFrs = rapprocherFactures(ffrs || [], transactions, 'debit', exclues)
-      // Dépenses sans taux_tva renseigné (créées avant ce champ) : même
-      // repli par catégorie que calculerTva() dans lib/tva.js, au lieu du
-      // 20% générique utilisé par défaut pour les autres tables.
-      const depAvecTaux = (dep || []).map(d => ({ ...d, taux_tva: d.taux_tva ?? tauxTvaDepense(d.categorie) }))
-      const resultatsDep = rapprocherFactures(depAvecTaux, transactions, 'debit', exclues)
+      // comparées à leur reste dû TTC (lib/paiements.js). Les factures
+      // clients « Payées » auxquelles il manque de l'argent sont comparées
+      // aussi : le virement de TVA arrivé plus tard leur est proposé.
+      const cliOuvertes = avecPaiements('factures_cli', fcli, paiements)
+      const frsOuvertes = avecPaiements('factures_frs', ffrs, paiements)
+      const depOuvertes = avecPaiements('depenses_generales', dep, paiements)
+      const controle = facturesAControler(avecPaiements('factures_cli', fpayees, paiements), transactions)
+      setPaiementsDisponibles(disponible)
+      setAControler(controle.aControler)
+      setNonVerifiables(controle.nonVerifiables)
+      const resultatsCli = rapprocherFactures([...cliOuvertes, ...(disponible ? controle.aControler : [])], transactions, 'credit', exclues)
+      const resultatsFrs = rapprocherFactures(frsOuvertes, transactions, 'debit', exclues)
+      const resultatsDep = rapprocherFactures(depOuvertes, transactions, 'debit', exclues)
 
       // 5. Application automatique des correspondances exactes
       const exactesCli = resultatsCli.filter(r => r.confiance === 'exact')
@@ -226,9 +249,16 @@ export default function Rapprochement() {
       const idsAppliquesCli = new Set(exactesCli.map(r => r.facture.id))
       const idsAppliquesFrs = new Set(exactesFrs.map(r => r.facture.id))
       const idsAppliquesDep = new Set(exactesDep.map(r => r.facture.id))
-      setSuggestionsCli(resultatsCli.filter(r => r.confiance === 'montant' && !idsAppliquesCli.has(r.facture.id)))
-      setSuggestionsFrs(resultatsFrs.filter(r => r.confiance === 'montant' && !idsAppliquesFrs.has(r.facture.id)))
-      setSuggestionsDep(resultatsDep.filter(r => r.confiance === 'montant' && !idsAppliquesDep.has(r.facture.id)))
+      setSuggestionsCli(resultatsCli.filter(r => r.confiance !== 'exact' && !idsAppliquesCli.has(r.facture.id)))
+      setSuggestionsFrs(resultatsFrs.filter(r => r.confiance !== 'exact' && !idsAppliquesFrs.has(r.facture.id)))
+      setSuggestionsDep(resultatsDep.filter(r => r.confiance !== 'exact' && !idsAppliquesDep.has(r.facture.id)))
+
+      setPartielles([
+        ...cliOuvertes.filter(f => !idsAppliquesCli.has(f.id)).map(facture => ({ table: 'factures_cli', facture })),
+        ...frsOuvertes.filter(f => !idsAppliquesFrs.has(f.id)).map(facture => ({ table: 'factures_frs', facture })),
+        ...depOuvertes.filter(f => !idsAppliquesDep.has(f.id)).map(facture => ({ table: 'depenses_generales', facture })),
+      ].filter(x => x.facture.recu > 0))
+      if (exactesCli.length) setAControler(prev => prev.filter(f => !idsAppliquesCli.has(f.id)))
 
       // 7. Transactions sans AUCUNE correspondance (ni exacte, ni suggestion
       // par montant) — typiquement un paiement/encaissement Qonto pour
@@ -255,23 +285,52 @@ export default function Rapprochement() {
     setLoading(false)
   }
 
-  async function confirmer(table, match) {
-    const cle = table + ':' + match.facture.id + ':' + match.transaction.transaction_id
-    setBusy(cle)
-    const { error: err } = await appliquerRapprochement(supabase, table, match)
-    if (err) {
-      alert('Erreur : ' + err.message)
-    } else if (table === 'factures_cli') {
-      setSuggestionsCli(prev => prev.filter(r => r.facture.id !== match.facture.id))
-      chargerHistorique()
-    } else if (table === 'factures_frs') {
-      setSuggestionsFrs(prev => prev.filter(r => r.facture.id !== match.facture.id))
-      chargerHistorique()
-    } else {
-      setSuggestionsDep(prev => prev.filter(r => r.facture.id !== match.facture.id))
-      chargerHistorique()
-    }
+  // solder : clore la facture malgré l'écart (facture sans TVA, geste
+  // commercial...). Tout est rechargé ensuite : le même virement, ou la même
+  // facture, peut apparaître dans d'autres suggestions.
+  async function confirmer(table, match, solder = false) {
+    if (busy) return
+    if (solder && !window.confirm('Marquer ' + (match.facture.numero || match.facture.libelle) + ' payée alors qu\'il manque ' + fmt(match.reste) + ' ?\n\nÀ faire seulement si cette somme n\'est pas due (facture sans TVA, par exemple).')) return
+    setBusy(table + ':' + match.facture.id + ':' + match.transaction.transaction_id)
+    const { error: err } = await appliquerRapprochement(supabase, table, match, { solder })
     setBusy(null)
+    if (err) { alert('Erreur : ' + err.message); return }
+    await recharger()
+  }
+
+  async function recharger() {
+    await lancerRapprochement()
+    chargerHistorique()
+  }
+
+  async function annulerPaiement(p) {
+    if (busy || !window.confirm('Annuler ce paiement de ' + fmt(p.montant) + ' ? Le virement redeviendra « non rapproché ».')) return
+    setBusy('paiement:' + p.id)
+    const { error: err } = await supabase.from('paiements_factures').update({ deleted_at: new Date().toISOString() }).eq('id', p.id)
+    setBusy(null)
+    if (err) { alert('Erreur : ' + err.message); return }
+    await recharger()
+  }
+
+  // Facture « Payée » à laquelle il manque de l'argent : soit c'est normal,
+  // soit elle redevient « Envoyée » avec ce qui a déjà été reçu.
+  async function accepterEcart(f) {
+    if (busy || !window.confirm('Confirmer que les ' + fmt(f.reste) + ' manquants sur ' + f.numero + ' ne sont pas dus ? La facture reste « Payée » et ne sera plus signalée.')) return
+    setBusy('controle:' + f.id)
+    const { error: err } = await supabase.from('factures_cli').update({ paiement_verifie_le: new Date().toISOString() }).eq('id', f.id)
+    setBusy(null)
+    if (err) { alert('Erreur : ' + err.message); return }
+    setAControler(prev => prev.filter(x => x.id !== f.id))
+  }
+
+  async function rouvrir(f) {
+    if (busy || !window.confirm('Rouvrir ' + f.numero + ' ? Elle repasse en « Envoyée » avec ' + fmt(f.recu) + ' reçus et ' + fmt(f.reste) + ' restant dus.')) return
+    setBusy('controle:' + f.id)
+    let { error: err } = await enregistrerPaiement(supabase, 'factures_cli', f)
+    if (!err) ({ error: err } = await supabase.from('factures_cli').update({ statut: 'Envoyée', qonto_transaction_id: null, qonto_matched_at: null, qonto_match_confiance: null }).eq('id', f.id))
+    setBusy(null)
+    if (err) { alert('Erreur : ' + err.message); return }
+    await recharger()
   }
 
   // Une transaction Qonto est toujours en TTC (mouvement bancaire réel) —
@@ -402,15 +461,18 @@ export default function Rapprochement() {
   // (clients pour un crédit, fournisseurs pour un débit) à la volée, plutôt
   // que de dépendre d'une liste chargée plus tôt qui pourrait être obsolète.
   async function ouvrirAssociationGroupee(tx, table) {
+    setSolderEcart(false)
     setModalGroupe({ transaction: tx, table, factures: [], selection: new Set(), loading: true, error: '' })
     const query = table === 'factures_cli'
-      ? supabase.from('factures_cli').select('id, numero, montant_ht, date_facture, projets(nom, clients(nom))').neq('statut', 'Payée').is('deleted_at', null).order('date_facture', { ascending: false })
-      : supabase.from('factures_frs').select('id, numero, montant_ht, date_facture, projets(nom), fournisseurs(nom)').neq('statut', 'Payée').is('deleted_at', null).order('date_facture', { ascending: false })
-    const { data, error: err } = await query
+      ? supabase.from('factures_cli').select('id, numero, montant_ht, statut, date_facture, projets(nom, taux_tva, clients(nom))').gt('montant_ht', 0).neq('statut', 'Payée').is('deleted_at', null).order('date_facture', { ascending: false })
+      : supabase.from('factures_frs').select('id, numero, montant_ht, taux_tva, statut, date_facture, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)').gt('montant_ht', 0).neq('statut', 'Payée').is('deleted_at', null).order('date_facture', { ascending: false })
+    const [{ data, error: err }, { disponible, liste }] = await Promise.all([query, chargerPaiements(supabase).catch(() => ({ disponible: false, liste: [] }))])
+    // + les factures clients « Payées » auxquelles il manque un complément.
+    const factures = [...(table === 'factures_cli' && disponible ? aControler : []), ...avecPaiements(table, data, liste).filter(f => f.reste > TOLERANCE)]
     // Si l'utilisateur a déjà fermé/changé de modale pendant le chargement,
     // on ignore cette réponse devenue obsolète.
     setModalGroupe(prev => (prev && prev.transaction.transaction_id === tx.transaction_id)
-      ? { ...prev, factures: data || [], loading: false, error: err ? err.message : '' }
+      ? { ...prev, factures, loading: false, error: err ? err.message : '' }
       : prev)
   }
 
@@ -426,19 +488,16 @@ export default function Rapprochement() {
   async function confirmerAssociationGroupee() {
     if (!modalGroupe || modalGroupe.selection.size === 0) return
     setModalGroupeBusy(true)
-    const facturesChoisies = modalGroupe.factures.filter(f => modalGroupe.selection.has(f.id)).map(f => ({ id: f.id, numero: f.numero }))
-    const { appliques, echecs } = await appliquerRapprochementGroupe(supabase, modalGroupe.table, facturesChoisies, modalGroupe.transaction)
+    const facturesChoisies = modalGroupe.factures.filter(f => modalGroupe.selection.has(f.id))
+    const { appliques, partiels, echecs, erreurs } = await appliquerRapprochementGroupe(supabase, modalGroupe.table, facturesChoisies, modalGroupe.transaction, { solder: solderEcart })
     setModalGroupeBusy(false)
-    if (appliques === 0 && echecs > 0) {
-      setModalGroupe(prev => ({ ...prev, error: "Échec de l'enregistrement — la migration sql/qonto_migration.sql a-t-elle été exécutée dans Supabase ?" }))
+    if (appliques + partiels === 0 && echecs > 0) {
+      setModalGroupe(prev => ({ ...prev, error: 'Rien n\'a été enregistré : ' + erreurs[0] }))
       return
     }
-    const txId = modalGroupe.transaction.transaction_id
-    setNonRapprochees(prev => prev.filter(t => t.transaction_id !== txId))
-    setNbNonRapprocheesTotal(prev => Math.max(0, prev - 1))
     setModalGroupe(null)
-    chargerHistorique()
-    if (echecs > 0) alert(`${appliques} facture(s) marquée(s) payée(s), ${echecs} échec(s) — vérifie l'historique.`)
+    if (echecs > 0) alert(`${appliques + partiels} facture(s) enregistrée(s), ${echecs} échec(s) : ${erreurs[0]}`)
+    await recharger()
   }
 
   function CarteSuggestion({ r, table }) {
@@ -460,11 +519,21 @@ export default function Rapprochement() {
         <div style={{ fontSize: 12, color: colors.inkMuted, flex: 1, minWidth: 200 }}>
           <div style={{ marginBottom: 2 }}>↔ {r.transaction.label || r.transaction.reference || 'Transaction Qonto'}</div>
           <div>{fmtDate(r.transaction.settled_at || r.transaction.emitted_at)} · {fmtTx(r.transaction.amount_cents)} ({r.base})</div>
+          {r.confiance === 'partiel' && <div style={{ color: colors.warning, fontWeight: 600, marginTop: 3 }}>Il restera {fmt(r.reste)} TTC à {table === 'factures_cli' ? 'recevoir' : 'payer'}</div>}
+          {r.facture.recu > 0 && <div style={{ marginTop: 3 }}>Déjà {table === 'factures_cli' ? 'reçu' : 'payé'} : {fmt(r.facture.recu)} sur {fmt(r.facture.du)} TTC</div>}
         </div>
         {aDroit('rapprochement_modification') && (
-          <button onClick={() => confirmer(table, r)} disabled={busy === cle} style={quietLink}>
-            {busy === cle ? '...' : 'Marquer payée'}
-          </button>
+          <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+            <button onClick={() => confirmer(table, r)} disabled={!!busy} style={quietLink}>
+              {busy === cle ? '...' : r.confiance === 'partiel' ? 'Enregistrer ce paiement' : r.facture.recu > 0 ? 'Solder la facture' : 'Marquer payée'}
+            </button>
+            {r.confiance === 'partiel' && (
+              <button onClick={() => confirmer(table, r, true)} disabled={!!busy} style={{ ...quietLink, color: colors.inkFaint, borderBottomColor: colors.inkFaint }}
+                title="Si la somme manquante n'est pas due (facture sans TVA, par exemple)">
+                Solder quand même
+              </button>
+            )}
+          </div>
         )}
       </div>
     )
@@ -645,7 +714,7 @@ export default function Rapprochement() {
       {modalGroupe && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(23,24,26,0.4)', zIndex: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 14 }}>
           <div style={{ background: colors.surface, padding: 32, width: 520, maxWidth: '100%', maxHeight: '90vh', overflowY: 'auto', boxSizing: 'border-box', border: '1px solid ' + colors.line }}>
-            <h3 style={{ margin: '0 0 6px', fontSize: 17, fontWeight: 700 }}>Associer plusieurs factures</h3>
+            <h3 style={{ margin: '0 0 6px', fontSize: 17, fontWeight: 700 }}>Associer à des factures</h3>
             <div style={{ fontSize: 12, color: colors.inkMuted, marginBottom: 20 }}>
               Transaction Qonto : {modalGroupe.transaction.label || modalGroupe.transaction.reference || 'Transaction Qonto'} · {fmtDate(modalGroupe.transaction.settled_at || modalGroupe.transaction.emitted_at)} · {fmtTx(Math.abs(modalGroupe.transaction.amount_cents))}
             </div>
@@ -662,7 +731,7 @@ export default function Rapprochement() {
               <div style={{ padding: '20px 0', textAlign: 'center', color: colors.inkFaint, fontSize: 13 }}>Aucune facture ouverte de ce type pour l'instant.</div>
             ) : (
               <>
-                <div style={{ fontSize: 12, color: colors.inkMuted, marginBottom: 10 }}>Coche les factures réglées par cette transaction :</div>
+                <div style={{ fontSize: 12, color: colors.inkMuted, marginBottom: 10 }}>Coche les factures réglées, en tout ou partie, par ce virement :</div>
                 <div style={{ borderTop: '1px solid ' + colors.line, marginBottom: 16, maxHeight: 280, overflowY: 'auto' }}>
                   {modalGroupe.factures.map(f => {
                     const tiers = modalGroupe.table === 'factures_cli' ? f.projets?.clients?.nom : f.fournisseurs?.nom
@@ -676,7 +745,7 @@ export default function Rapprochement() {
                             {tiers || '—'}{f.projets?.nom ? ' · ' + f.projets.nom : ''}
                           </div>
                         </div>
-                        <div style={{ fontFamily: fonts.mono, fontSize: 13, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{fmt(f.montant_ht)} HT</div>
+                        <div style={{ fontFamily: fonts.mono, fontSize: 13, fontVariantNumeric: 'tabular-nums', flexShrink: 0, textAlign: 'right' }}>{fmt(f.reste)} TTC{f.recu > 0 && <div style={{ fontSize: 10.5, color: colors.inkFaint }}>reste sur {fmt(f.du)}</div>}</div>
                       </label>
                     )
                   })}
@@ -684,16 +753,26 @@ export default function Rapprochement() {
 
                 {(() => {
                   const choisies = modalGroupe.factures.filter(f => modalGroupe.selection.has(f.id))
-                  const totalHt = choisies.reduce((s, f) => s + (f.montant_ht || 0), 0)
-                  const totalTtc = totalHt * 1.2
-                  const montantTx = Math.abs(modalGroupe.transaction.amount_cents || 0) / 100
-                  const okHt = Math.abs(totalHt - montantTx) <= 0.02
-                  const okTtc = Math.abs(totalTtc - montantTx) <= 0.02
-                  const correspond = okHt || okTtc
+                  const montantTx = montantTransaction(modalGroupe.transaction)
+                  const total = choisies.reduce((t, f) => t + f.reste, 0)
+                  const parts = repartirVirement(choisies, montantTx)
+                  const manque = Math.max(0, total - montantTx)
+                  const enTrop = Math.max(0, montantTx - total)
                   return (
-                    <div style={{ borderLeft: '2px solid ' + (correspond ? colors.success : colors.warning), padding: '8px 14px', color: colors.ink, fontSize: 12, marginBottom: 22 }}>
-                      {choisies.length} facture(s) sélectionnée(s) · {fmt(totalHt)} HT (≈ {fmt(totalTtc)} TTC) — transaction : {fmtTx(Math.abs(modalGroupe.transaction.amount_cents))}
-                      {correspond ? ' — le total correspond' : ' — le total ne correspond pas exactement, vérifie ta sélection'}
+                    <div style={{ borderLeft: '2px solid ' + (manque > TOLERANCE || enTrop > TOLERANCE ? colors.warning : colors.success), padding: '8px 14px', color: colors.ink, fontSize: 12, marginBottom: 22 }}>
+                      {choisies.length} facture(s) · {fmt(total)} TTC à régler — virement : {fmt(montantTx)}
+                      {choisies.length > 0 && manque <= TOLERANCE && enTrop <= TOLERANCE && ' — le total correspond.'}
+                      {choisies.length > 0 && enTrop > TOLERANCE && ' — le virement dépasse de ' + fmt(enTrop) + ', vérifie ta sélection.'}
+                      {choisies.length > 0 && manque > TOLERANCE && (
+                        <>
+                          {' — il manque ' + fmt(manque) + '.'}
+                          {parts.map(p => <div key={p.facture.id} style={{ marginTop: 4, color: colors.inkMuted }}>{p.facture.numero} : {fmt(p.montant)}{p.soldee ? ', soldée' : ', reste ' + fmt(p.facture.reste - p.montant)}</div>)}
+                          <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, cursor: 'pointer' }}>
+                            <input type="checkbox" checked={solderEcart} onChange={e => setSolderEcart(e.target.checked)} />
+                            Marquer payées quand même (la somme manquante n'est pas due)
+                          </label>
+                        </>
+                      )}
                     </div>
                   )
                 })()}
@@ -703,7 +782,7 @@ export default function Rapprochement() {
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
               <button onClick={() => setModalGroupe(null)} disabled={modalGroupeBusy} style={btnGhost}>Annuler</button>
               <button onClick={confirmerAssociationGroupee} disabled={modalGroupeBusy || modalGroupe.selection.size === 0} style={btnPrimary}>
-                {modalGroupeBusy ? 'Enregistrement...' : `Marquer ${modalGroupe.selection.size || ''} facture(s) payée(s)`}
+                {modalGroupeBusy ? 'Enregistrement...' : 'Enregistrer le paiement'}
               </button>
             </div>
           </div>
@@ -736,6 +815,64 @@ export default function Rapprochement() {
         <div style={{ padding: '60px 0', textAlign: 'center', color: colors.inkFaint, fontSize: 13 }}>Chargement des transactions Qonto et des factures ouvertes...</div>
       ) : (
         <>
+          {!paiementsDisponibles && (
+            <div style={{ borderLeft: '2px solid ' + colors.warning, padding: '10px 14px', margin: '20px 0 0', fontSize: 13 }}>
+              Pour enregistrer des paiements partiels, exécute <strong>sql/paiements_factures_migration.sql</strong> dans Supabase → SQL Editor, puis recharge la page.
+            </div>
+          )}
+
+          {/* Factures clients « Payées » dont le virement n'atteint pas le
+              TTC (cas KOESIO) — voir facturesAControler, lib/paiements.js. */}
+          {aControler.length > 0 && (
+            <div style={{ marginTop: 28 }}>
+              <div style={{ ...eyebrow, marginBottom: 4, color: colors.warning }}>Factures payées à contrôler ({aControler.length})</div>
+              <p style={{ fontSize: 12.5, color: colors.inkMuted, margin: '8px 0 0', maxWidth: 720 }}>
+                Le virement reçu est inférieur au montant TTC. Si le complément est arrivé, il est proposé plus bas, ou associe-le depuis les transactions non rapprochées.
+                {nonVerifiables > 0 && ' ' + nonVerifiables + ' autre(s) facture(s) payée(s) sans virement retrouvé : impossible à contrôler ici.'}
+              </p>
+              <div style={{ borderTop: '1px solid ' + colors.line, marginTop: 10 }}>
+                {aControler.map(f => (
+                  <div key={f.id} style={{ borderBottom: '1px solid ' + colors.line, padding: '14px 0', display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{f.numero}</div>
+                      <div style={{ fontSize: 12, color: colors.inkFaint, marginTop: 3 }}>{f.projets?.clients?.nom || '—'}{f.projets?.nom ? ' · ' + f.projets.nom : ''}</div>
+                    </div>
+                    <div style={{ fontSize: 12, color: colors.inkMuted, minWidth: 200 }}>
+                      Reçu {fmt(f.recu)} sur {fmt(f.du)} TTC
+                      <div style={{ color: colors.warning, fontWeight: 600, marginTop: 2 }}>Manque {fmt(f.reste)}{Math.abs(f.recu - f.montant_ht) <= TOLERANCE ? ' (la TVA)' : ''}</div>
+                    </div>
+                    {aDroit('rapprochement_modification') && paiementsDisponibles && (
+                      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                        <button onClick={() => rouvrir(f)} disabled={!!busy} style={quietLink} title="Repasse en « Envoyée », avec le reste dû">Rouvrir</button>
+                        <button onClick={() => accepterEcart(f)} disabled={!!busy} style={quietLink} title="La somme manquante n'est pas due (facture sans TVA, par exemple)">C'est normal</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {partielles.length > 0 && (
+            <div style={{ marginTop: 28 }}>
+              <div style={{ ...eyebrow, marginBottom: 4 }}>Factures payées en partie ({partielles.length})</div>
+              <div style={{ borderTop: '1px solid ' + colors.line, marginTop: 10 }}>
+                {partielles.map(({ table, facture: f }) => (
+                  <div key={table + f.id} style={{ borderBottom: '1px solid ' + colors.line, padding: '14px 0', display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13 }}><span style={marker(TYPE_MARKER[table])} />{f.numero || f.libelle}</div>
+                      <div style={{ fontSize: 12, color: colors.inkFaint, marginTop: 3 }}>{f.projets?.clients?.nom || f.fournisseurs?.nom || f.categorie || '—'}{f.projets?.nom ? ' · ' + f.projets.nom : ''}</div>
+                    </div>
+                    <PaiementsFacture facture={f} align="right" />
+                    {aDroit('rapprochement_modification') && (
+                      <div>{f.paiements.map(p => <div key={p.id}><button onClick={() => annulerPaiement(p)} disabled={!!busy} style={{ ...quietLink, fontSize: 11 }}>Annuler le paiement du {fmtDate(p.date_paiement)}</button></div>)}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div style={{ marginTop: 28 }}>
             <div style={{ ...eyebrow, marginBottom: 4 }}>
               Factures clients à confirmer ({suggestionsCli.length})
@@ -798,7 +935,7 @@ export default function Rapprochement() {
                         {aDroit('rapprochement_modification') && (
                           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>
                             <button onClick={() => ouvrirAssociationGroupee(tx, estCredit ? 'factures_cli' : 'factures_frs')} style={quietLink}
-                              title="Paiement groupé : cette transaction règle plusieurs factures à la fois">
+                              title="Ce virement règle une ou plusieurs factures, en tout ou partie">
                               Associer à des factures {estCredit ? 'clients' : 'fournisseurs'}
                             </button>
                             <button onClick={() => estCredit ? ouvrirCreationFacture(tx) : ouvrirCreationDepense(tx)} style={quietLink}>

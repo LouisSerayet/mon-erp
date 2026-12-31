@@ -7,6 +7,7 @@ import { ModalRelance } from '../components/ModalRelance'
 import { getBankAccounts } from '../lib/useQonto'
 import { useIsMobile } from '../lib/useIsMobile'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, couleurAvatar, initiales, statutProjetMarker } from '../lib/theme'
+import { chargerPaiements, avecPaiements } from '../lib/paiements'
 import { statutAffiche } from '../lib/standby'
 import { estAvoir, resteApresAvoirs } from '../lib/avoirsFrs'
 
@@ -56,14 +57,14 @@ export default function Dashboard() {
     setLoading(true)
     const [{ data: cmd }, { data: ffrs }, { data: fcli }, { data: dep }, { data: favs }] = await Promise.all([
       supabase.from('commandes').select('*, projets(nom), fournisseurs(nom)').is('deleted_at', null).eq('statut', 'Brouillon').order('created_at', { ascending: false }),
-      supabase.from('factures_frs').select('*, projets(nom), fournisseurs(nom)').is('deleted_at', null).eq('statut', 'À payer').order('date_echeance', { ascending: true }),
+      supabase.from('factures_frs').select('*, projets(nom), fournisseurs(nom, autoliquidation), commandes(regime_tva)').is('deleted_at', null).eq('statut', 'À payer').order('date_echeance', { ascending: true }),
       // Le client vient du projet (projets → clients), pas du client_id
       // propre à la facture : celui-ci n'est qu'une copie figée au moment
       // de la création de la facture (voir ProjetDetail.jsx) — si le
       // client est rattaché au projet après coup, une facture déjà créée
       // reste orpheline pour toujours si on la lit directement (même
       // correctif que FacturesClients.jsx, voir ce fichier pour le détail).
-      supabase.from('factures_cli').select('*, projets(nom, clients(id, nom, email, telephone))').is('deleted_at', null).in('statut', ['À envoyer', 'Envoyée']).order('date_echeance', { ascending: true }),
+      supabase.from('factures_cli').select('*, projets(nom, taux_tva, clients(id, nom, email, telephone))').is('deleted_at', null).in('statut', ['À envoyer', 'Envoyée']).order('date_echeance', { ascending: true }),
       // Dépenses générales (loyer, compta, assurance...) — non liées à un
       // projet, voir src/pages/Depenses.jsx. La table peut ne pas encore
       // exister si sql/depenses_generales_migration.sql n'a pas été
@@ -85,15 +86,18 @@ export default function Dashboard() {
     // (une facture soldée par avoir disparaît), et un avoir déjà imputé
     // n'est pas listé à part. Un avoir pas encore rattaché à une facture
     // reste visible (montant négatif) pour ne pas l'oublier.
-    const ffrsBrut = ffrs || []
+    // Factures payées en partie : seul le reste dû compte (lib/paiements.js).
+    const { liste: paiements } = await chargerPaiements(supabase).catch(() => ({ liste: [] }))
+    const resteDu = (table, l) => avecPaiements(table, l, paiements).map(f => ({ ...f, montant_ht: f.resteHt }))
+    const ffrsBrut = resteDu('factures_frs', ffrs)
     const ffrsData = [
       ...ffrsBrut.filter(f => !estAvoir(f))
         .map(f => ({ ...f, montant_ht: resteApresAvoirs(f, ffrsBrut) }))
         .filter(f => f.montant_ht > 0.01),
       ...ffrsBrut.filter(f => estAvoir(f) && !f.facture_origine_id),
     ]
-    const fcliData = fcli || []
-    const depData = dep || []
+    const fcliData = resteDu('factures_cli', fcli)
+    const depData = resteDu('depenses_generales', dep)
     setFavoris(favs || [])
 
     const today = new Date()
@@ -354,7 +358,7 @@ export default function Dashboard() {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 500, fontSize: 13 }}>{f.projets?.nom || '—'}</div>
                         <div style={{ fontSize: 11, color: enRetard ? colors.danger : colors.inkMuted, marginTop: 2 }}>
-                          {f.numero} · {enRetard ? 'En retard · ' : ''}{f.statut === 'À envoyer' ? 'À envoyer' : 'Échéance : ' + fmtDate(f.date_echeance)}
+                          {f.numero} · {enRetard ? 'En retard · ' : ''}{f.statut === 'À envoyer' ? 'À envoyer' : 'Échéance : ' + fmtDate(f.date_echeance)}{f.recu > 0 ? ' · reste ' + fmt(f.reste) + ' TTC' : ''}
                         </div>
                       </div>
                       <div style={{ fontFamily: fonts.mono, fontSize: 13, fontVariantNumeric: 'tabular-nums', color: enRetard ? colors.danger : colors.success, flexShrink: 0 }}>{fmt(f.montant_ht)}</div>

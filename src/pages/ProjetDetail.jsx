@@ -16,6 +16,8 @@ import { chargerProfilsParEmail, contactPourProjet } from '../lib/contacts'
 import { L, fmtMontant, fmtDate as fmtDatePdf } from '../lib/pdfI18n'
 import { getBankAccounts, getTransactionsPourRapprochement } from '../lib/useQonto'
 import { rapprocherFactures, appliquerRapprochement } from '../lib/rapprochement'
+import { chargerPaiements, avecPaiements } from '../lib/paiements'
+import { PaiementsFacture } from '../components/PaiementsFacture'
 import { envoyerEmailOutlook, creerBrouillonOutlook } from '../lib/useOutlook'
 import { colors, fonts, eyebrow, sectionTitle, quietLink, marker, statutProjetMarker } from '../lib/theme'
 import { enStandby, peutEtreEnStandby, statutAffiche } from '../lib/standby'
@@ -246,6 +248,7 @@ export default function ProjetDetail() {
   const [rapprochementError, setRapprochementError] = useState('')
   const [suggestionsQontoCli, setSuggestionsQontoCli] = useState([])
   const [suggestionsQontoFrs, setSuggestionsQontoFrs] = useState([])
+  const [paiements, setPaiements] = useState([]) // virements rattachés aux factures (lib/paiements.js)
   const [facCliEditees, setFacCliEditees] = useState({}) // édition inline factures clients
   const [facFrsEditees, setFacFrsEditees] = useState({}) // édition inline factures fournisseurs
   const [lignesEditees, setLignesEditees] = useState({}) // { [id]: {champ: valeur} }
@@ -1722,6 +1725,7 @@ export default function ProjetDetail() {
     setFacturesCli(fcli || [])
     setLignes(lg || [])
     setProfilsParEmail(profils)
+    chargerPaiements(supabase).then(({ liste }) => setPaiements(liste), err => console.error('Paiements non chargés', err.message))
     // Fetch documents - deux dossiers
     const [{ data: docsProjet }, { data: docsOfficiels }] = await Promise.all([
       supabase.storage.from('documents').list('projets/' + id, { sortBy: { column: 'created_at', order: 'desc' } }),
@@ -2719,28 +2723,44 @@ export default function ProjetDetail() {
     return lots.flat()
   }
 
+  // Factures de ce projet avec leur reste dû. Le taux du projet et le régime
+  // de TVA (commande, fournisseur) viennent des listes déjà chargées.
+  const cliAvecPaiements = (liste, p = paiements) => avecPaiements('factures_cli', liste.map(f => ({ ...f, projets: { nom: projet?.nom, taux_tva: projet?.taux_tva } })), p)
+  const frsAvecPaiements = (liste, p = paiements) => avecPaiements('factures_frs', liste.map(f => ({
+    ...f,
+    commandes: { ...f.commandes, regime_tva: commandes.find(c => c.id === f.commande_id)?.regime_tva },
+    fournisseurs: { ...f.fournisseurs, autoliquidation: fournisseurs.find(x => x.id === f.fournisseur_id)?.autoliquidation },
+  })), p)
+
   async function recupererTransactionsDejaLiees() {
     // Important : on ignore les lignes supprimées (deleted_at) — sinon une
     // facture envoyée à la Corbeille garde sa transaction "réservée" pour
     // toujours et bloque tout rapprochement futur sur cette transaction.
-    const [{ data: liensCli }, { data: liensFrs }, { data: liensDep }] = await Promise.all([
+    const [{ data: liensCli }, { data: liensFrs }, { data: liensDep }, { data: liensEcr }, { liste }] = await Promise.all([
       supabase.from('factures_cli').select('qonto_transaction_id').not('qonto_transaction_id', 'is', null).is('deleted_at', null),
       supabase.from('factures_frs').select('qonto_transaction_id').not('qonto_transaction_id', 'is', null).is('deleted_at', null),
       supabase.from('depenses_generales').select('qonto_transaction_id').not('qonto_transaction_id', 'is', null).is('deleted_at', null),
+      // Mouvements classés avec « Décrire ce mouvement » : déjà traités.
+      supabase.from('ecritures_diverses').select('qonto_transaction_id').not('qonto_transaction_id', 'is', null).is('deleted_at', null),
+      chargerPaiements(supabase),
     ])
-    return new Set([
+    setPaiements(liste)
+    const exclues = new Set([
       ...(liensCli || []).map(l => l.qonto_transaction_id),
       ...(liensFrs || []).map(l => l.qonto_transaction_id),
       ...(liensDep || []).map(l => l.qonto_transaction_id),
+      ...(liensEcr || []).map(l => l.qonto_transaction_id),
+      ...liste.map(p => p.qonto_transaction_id),
     ])
+    return { exclues, liste }
   }
 
   async function verifierQontoCli() {
     setRapprochementError(''); setRapprochementBusy('cli')
     try {
-      const [transactions, exclues] = await Promise.all([recupererToutesLesTransactionsQonto(), recupererTransactionsDejaLiees()])
+      const [transactions, { exclues, liste }] = await Promise.all([recupererToutesLesTransactionsQonto(), recupererTransactionsDejaLiees()])
       const ouvertes = facturesCli.filter(f => f.statut !== 'Payée')
-      const resultats = rapprocherFactures(ouvertes, transactions, 'credit', exclues)
+      const resultats = rapprocherFactures(cliAvecPaiements(ouvertes, liste), transactions, 'credit', exclues)
       const exactes = resultats.filter(r => r.confiance === 'exact')
       // appliquerRapprochement peut renvoyer une erreur (ex. policy RLS qui
       // bloque silencieusement la mise à jour) — jusqu'ici ignorée ici, la
@@ -2753,7 +2773,7 @@ export default function ProjetDetail() {
         if (errMatch) echecs++
       }
       const idsAppliques = new Set(exactes.map(r => r.facture.id))
-      setSuggestionsQontoCli(resultats.filter(r => r.confiance === 'montant' && !idsAppliques.has(r.facture.id)))
+      setSuggestionsQontoCli(resultats.filter(r => r.confiance !== 'exact' && !idsAppliques.has(r.facture.id)))
       if (exactes.length > 0) {
         const { data } = await supabase.from('factures_cli').select('*').eq('projet_id', id).is('deleted_at', null).order('created_at', { ascending: false })
         setFacturesCli(data || [])
@@ -2768,9 +2788,9 @@ export default function ProjetDetail() {
   async function verifierQontoFrs() {
     setRapprochementError(''); setRapprochementBusy('frs')
     try {
-      const [transactions, exclues] = await Promise.all([recupererToutesLesTransactionsQonto(), recupererTransactionsDejaLiees()])
+      const [transactions, { exclues, liste }] = await Promise.all([recupererToutesLesTransactionsQonto(), recupererTransactionsDejaLiees()])
       const ouvertes = facturesFrs.filter(f => f.statut !== 'Payée')
-      const resultats = rapprocherFactures(ouvertes, transactions, 'debit', exclues)
+      const resultats = rapprocherFactures(frsAvecPaiements(ouvertes, liste), transactions, 'debit', exclues)
       const exactes = resultats.filter(r => r.confiance === 'exact')
       let echecs = 0
       for (const match of exactes) {
@@ -2778,7 +2798,7 @@ export default function ProjetDetail() {
         if (errMatch) echecs++
       }
       const idsAppliques = new Set(exactes.map(r => r.facture.id))
-      setSuggestionsQontoFrs(resultats.filter(r => r.confiance === 'montant' && !idsAppliques.has(r.facture.id)))
+      setSuggestionsQontoFrs(resultats.filter(r => r.confiance !== 'exact' && !idsAppliques.has(r.facture.id)))
       if (exactes.length > 0) {
         const { data } = await supabase.from('factures_frs').select('*, fournisseurs(id, nom, email, rue, code_postal, ville, pays, pennylane_supplier_id), commandes(numero)').eq('projet_id', id).is('deleted_at', null).order('created_at', { ascending: false })
         setFacturesFrs(data || [])
@@ -2797,14 +2817,15 @@ export default function ProjetDetail() {
     if (err) {
       setRapprochementError(err.message)
     } else if (table === 'factures_cli') {
-      setSuggestionsQontoCli(prev => prev.filter(r => r.facture.id !== match.facture.id))
+      setSuggestionsQontoCli(prev => prev.filter(r => r.facture.id !== match.facture.id && r.transaction.transaction_id !== match.transaction.transaction_id))
       const { data } = await supabase.from('factures_cli').select('*').eq('projet_id', id).is('deleted_at', null).order('created_at', { ascending: false })
       setFacturesCli(data || [])
     } else {
-      setSuggestionsQontoFrs(prev => prev.filter(r => r.facture.id !== match.facture.id))
+      setSuggestionsQontoFrs(prev => prev.filter(r => r.facture.id !== match.facture.id && r.transaction.transaction_id !== match.transaction.transaction_id))
       const { data } = await supabase.from('factures_frs').select('*, fournisseurs(id, nom, email, rue, code_postal, ville, pays, pennylane_supplier_id), commandes(numero)').eq('projet_id', id).is('deleted_at', null).order('created_at', { ascending: false })
       setFacturesFrs(data || [])
     }
+    if (!err) chargerPaiements(supabase).then(({ liste }) => setPaiements(liste), () => {})
     setRapprochementBusy(null)
   }
 
@@ -5166,10 +5187,10 @@ export default function ProjetDetail() {
                 {suggestionsQontoFrs.map(r => (
                   <div key={r.facture.id} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid ' + colors.line }}>
                     <div style={{ fontSize: 12 }}>
-                      <strong>{r.facture.numero}</strong> ({fmt(r.facture.montant_ht)} HT) ↔ {r.transaction.label || r.transaction.reference || 'Transaction Qonto'} — {(Number(r.transaction.amount_cents || 0) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € ({r.base})
+                      <strong>{r.facture.numero}</strong> ({fmt(r.facture.montant_ht)} HT) ↔ {r.transaction.label || r.transaction.reference || 'Transaction Qonto'} — {(Number(r.transaction.amount_cents || 0) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € ({r.base}){r.confiance === 'partiel' && <span style={{ color: colors.warning, fontWeight: 600 }}> · il restera {fmt(r.reste)} TTC</span>}
                     </div>
                     <button onClick={() => confirmerSuggestionQonto('factures_frs', r)} disabled={rapprochementBusy === 'confirm:' + r.facture.id} style={quietLink}>
-                      {rapprochementBusy === 'confirm:' + r.facture.id ? '...' : 'Marquer payée'}
+                      {rapprochementBusy === 'confirm:' + r.facture.id ? '...' : r.confiance === 'partiel' ? 'Enregistrer ce paiement' : 'Marquer payée'}
                     </button>
                   </div>
                 ))}
@@ -5373,6 +5394,7 @@ export default function ProjetDetail() {
                         ) : f.statut === 'Payée' && !estAvoir(f) && avoirsImputes.length === 0 ? (
                           <div style={{ fontSize: 10, marginTop: 4, color: colors.inkFaint }}>saisi manuellement</div>
                         ) : null}
+                        <PaiementsFacture facture={frsAvecPaiements([f])[0]} />
                       </td>
                       <td style={{ padding: '10px 14px' }}>
                         {f.pennylane_invoice_id ? (
@@ -5507,10 +5529,10 @@ export default function ProjetDetail() {
                 {suggestionsQontoCli.map(r => (
                   <div key={r.facture.id} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid ' + colors.line }}>
                     <div style={{ fontSize: 12 }}>
-                      <strong>{r.facture.numero}</strong> ({fmt(r.facture.montant_ht)} HT) ↔ {r.transaction.label || r.transaction.reference || 'Transaction Qonto'} — {(Number(r.transaction.amount_cents || 0) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € ({r.base})
+                      <strong>{r.facture.numero}</strong> ({fmt(r.facture.montant_ht)} HT) ↔ {r.transaction.label || r.transaction.reference || 'Transaction Qonto'} — {(Number(r.transaction.amount_cents || 0) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € ({r.base}){r.confiance === 'partiel' && <span style={{ color: colors.warning, fontWeight: 600 }}> · il restera {fmt(r.reste)} TTC</span>}
                     </div>
                     <button onClick={() => confirmerSuggestionQonto('factures_cli', r)} disabled={rapprochementBusy === 'confirm:' + r.facture.id} style={quietLink}>
-                      {rapprochementBusy === 'confirm:' + r.facture.id ? '...' : 'Marquer payée'}
+                      {rapprochementBusy === 'confirm:' + r.facture.id ? '...' : r.confiance === 'partiel' ? 'Enregistrer ce paiement' : 'Marquer payée'}
                     </button>
                   </div>
                 ))}
@@ -5764,6 +5786,7 @@ export default function ProjetDetail() {
                         ) : f.statut === 'Payée' ? (
                           <div style={{ fontSize: 10, marginTop: 4, color: colors.inkFaint }}>saisi manuellement</div>
                         ) : null}
+                        <PaiementsFacture facture={cliAvecPaiements([f])[0]} />
                       </td>
                       <td style={{ padding: '10px 14px' }}>
                         {f.pennylane_invoice_id ? (
@@ -5793,7 +5816,7 @@ export default function ProjetDetail() {
                             relance.envoiRelance[f.id] === 'envoye' ? (
                               <span style={{ fontSize: 11, color: colors.success, fontWeight: 500 }}>Envoyé</span>
                             ) : projet.clients?.email ? (
-                              <a onClick={() => relance.ouvrirRelance({ ...f, projets: { nom: projet.nom, clients: projet.clients } }, projet.client_id)} style={{ ...quietLink, fontSize: 11 }}>Relancer</a>
+                              <a onClick={() => relance.ouvrirRelance({ ...cliAvecPaiements([f])[0], projets: { nom: projet.nom, clients: projet.clients } }, projet.client_id)} style={{ ...quietLink, fontSize: 11 }}>Relancer</a>
                             ) : (
                               <span style={{ fontSize: 11, color: colors.inkFaint }} title="Aucun email renseigné pour ce client">pas d'email</span>
                             )

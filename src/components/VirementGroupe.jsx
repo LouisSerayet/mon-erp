@@ -3,6 +3,7 @@ import JSZip from 'jszip'
 import { supabase } from '../lib/supabase'
 import { fmtEUR as fmt, fmtDateFr as fmtDate } from '../lib/calculs'
 import { lienDocument } from '../lib/documents'
+import { chargerPaiements, avecPaiements } from '../lib/paiements'
 import { ENTREPRISE } from '../lib/entreprise'
 import { colors, fonts, sectionTitle, quietLink } from '../lib/theme'
 import { MAX_VIREMENTS, lignesAVirer, ibanValide, normaliserIban, formaterIban, ibansDansTexte, csvQonto, referenceVirement, nomPiece } from '../lib/virements'
@@ -44,7 +45,14 @@ export function VirementGroupe({ onFermer }) {
         .select('*, projets(nom), fournisseurs(*), commandes(regime_tva)')
         .is('deleted_at', null).eq('statut', 'À payer')
       if (error) setErreur('Factures non chargées : ' + error.message)
-      setFactures(data || [])
+      // Factures déjà payées en partie : seul le reste est à virer. Si les
+      // paiements ne se chargent pas, on s'arrête plutôt que de trop payer.
+      try {
+        const { liste } = await chargerPaiements(supabase)
+        setFactures(avecPaiements('factures_frs', data, liste))
+      } catch (err) {
+        setErreur('Paiements déjà faits non chargés : ' + err.message)
+      }
       setLoading(false)
     })()
   }, [])
